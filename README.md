@@ -2,6 +2,8 @@
 
 Three working AI systems for safe autonomous money movement—before, during, and after a payment.
 
+**[Try the live flagship](https://razorpaycompetition.vercel.app/mandate)** · [RailTwin](https://razorpaycompetition.vercel.app/rail) · [ProofRecon](https://razorpaycompetition.vercel.app/recon)
+
 The flagship, **MandateGuard**, compiles natural-language intent into a signed payment mandate and evaluates agent actions against deterministic policy. **RailTwin** diagnoses and safely rehearses payment-routing changes. **ProofRecon** traces every rupee across orders, settlements, refunds, bank entries, and journals.
 
 This is fresh prototype work for the Razorpay AI Builders application. It uses synthetic fixtures, makes no claim of production deployment, and needs no Razorpay or model-provider credentials.

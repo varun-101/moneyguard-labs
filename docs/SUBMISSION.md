@@ -4,7 +4,7 @@ The current application accepts one best build. Submit **MandateGuard** directly
 
 ## Live-link recommendation
 
-Use a no-login deployment whose URL opens directly at `/mandate`. Also record a two-minute fallback walkthrough even when the deployment is healthy.
+Use the verified no-login deployment: <https://razorpaycompetition.vercel.app/mandate>. The public source is <https://github.com/varun-101/moneyguard-labs>. Also record a two-minute fallback walkthrough even when the deployment is healthy.
 
 ## 300-character story draft
 
