@@ -16,6 +16,22 @@ export type RailMetric =
   | 'webhookLagMs'
   | 'volume';
 
+export interface TelemetryProvenance {
+  producerId: string;
+  keyId: string;
+  issuedAtTick: number;
+  attestation: string;
+}
+
+export interface ProvenanceVerification {
+  authenticated: boolean;
+  reason: string;
+}
+
+export interface TelemetryAuthenticator {
+  verify(sample: TelemetrySample): ProvenanceVerification;
+}
+
 export interface RailRoute {
   id: string;
   label: string;
@@ -28,7 +44,9 @@ export interface TelemetrySample {
   tick: number;
   routeId: string;
   source: 'edge' | 'processor' | 'webhook' | 'unverified';
+  /** Display-only compatibility flag. Admission is decided by provenance verification. */
   trusted: boolean;
+  provenance?: TelemetryProvenance;
   successRate: number;
   p95LatencyMs: number;
   timeoutRate: number;
@@ -41,6 +59,7 @@ export interface TelemetryFrame {
   receivedAt: string;
   accepted: TelemetrySample[];
   quarantined: TelemetrySample[];
+  integrityViolations: string[];
 }
 
 export interface RailAnomaly {
@@ -98,11 +117,21 @@ export interface RouteSimulation {
 }
 
 export interface CanaryGuardrails {
-  maxTrafficPercent: number;
-  minSampleSize: number;
-  maxUnknownRate: number;
-  maxLatencyRegressionPercent: number;
-  maxSuccessRegressionPoints: number;
+  readonly maxTrafficPercent: number;
+  readonly minSampleSize: number;
+  readonly maxUnknownRate: number;
+  readonly maxLatencyRegressionPercent: number;
+  readonly maxSuccessRegressionPoints: number;
+}
+
+export interface CanaryObservation {
+  tick: number;
+  routeId: string;
+  sampleSize: number;
+  successRate: number;
+  p95LatencyMs: number;
+  unknownRate: number;
+  source: 'seeded-canary';
 }
 
 export interface CanaryResult {
@@ -113,13 +142,15 @@ export interface CanaryResult {
   rollbackAutomatic: boolean;
   guardrails: CanaryGuardrails;
   audit: string[];
+  startedAtTick: number | null;
+  evaluatedAtTick: number | null;
 }
 
 export interface EvalMetric {
   id: string;
   label: string;
   value: number;
-  unit: '%' | 'ticks';
+  unit: '%' | 'tick';
   target: number;
   passed: boolean;
   detail: string;
@@ -155,5 +186,13 @@ export interface RailTwinSnapshot {
   simulation: RouteSimulation | null;
   canary: CanaryResult;
   audit: string[];
+  auditEvents: DecisionAuditEvent[];
+  auditFingerprint: string;
   evalMetrics: EvalMetric[];
+}
+
+export interface DecisionAuditEvent {
+  tick: number;
+  sequence: number;
+  message: string;
 }

@@ -80,7 +80,7 @@ export function ProofReconPage() {
     } else if (journal.state === 'maker-proposed') {
       setJournal(transitionJournal(journal, 'approve', { id: 'arun@control', role: 'checker' }, '2026-08-12T08:27:00.000Z', 'Independent amount and beneficiary check passed.'));
     } else if (journal.state === 'checker-approved') {
-      setJournal(transitionJournal(journal, 'post', { id: 'ledger-bot', role: 'system' }, '2026-08-12T08:28:00.000Z', 'Posted with immutable audit reference.'));
+      setJournal(transitionJournal(journal, 'post', { id: 'ledger-bot', role: 'system' }, '2026-08-12T08:28:00.000Z', 'Posted with content-addressed audit reference.'));
     } else if (journal.state === 'posted') {
       setReversal(createReversalJournal(journal, { id: 'maya@finance', role: 'maker' }, '2026-08-12T08:31:00.000Z'));
     }
@@ -97,7 +97,7 @@ export function ProofReconPage() {
           : 'State locked';
 
   return (
-    <main className="pr-root">
+    <div className="pr-root">
       <div className="pr-noise" aria-hidden="true" />
       <header className="pr-topbar">
         <a className="pr-brand" href="#proofrecon" aria-label="ProofRecon home">
@@ -123,7 +123,7 @@ export function ProofReconPage() {
           <div className="pr-eyebrow"><span>03</span> AFTER MONEY MOVES</div>
           <h1>Every rupee<br /><em>has a receipt.</em></h1>
           <p>
-            An immutable finance graph that reconstructs money movement, resolves split flows,
+            A content-addressed finance graph that reconstructs money movement, resolves split flows,
             and keeps every corrective entry behind maker-checker control.
           </p>
         </div>
@@ -136,7 +136,7 @@ export function ProofReconPage() {
           </div>
           <div className="pr-proof-caption">
             <span><CheckCircle2 size={14} /> {formatInr(snapshot.trace.accountedPaise)} accounted</span>
-            <span><Fingerprint size={14} /> {snapshot.trace.fingerprint.replace('fnv1a-', '')}</span>
+            <span><Fingerprint size={14} /> {snapshot.trace.fingerprint.slice(7, 19)}</span>
           </div>
         </div>
       </section>
@@ -145,17 +145,17 @@ export function ProofReconPage() {
         <article className="pr-metric pr-metric-primary">
           <span className="pr-metric-label"><Activity size={14} /> TRACE COVERAGE</span>
           <strong>{formatPercent(snapshot.metrics.traceCoverageBps)}</strong>
-          <small><span className="pr-up">↑</span> zero unexplained paise</small>
+          <small><span className="pr-up">↑</span> selected order graph</small>
         </article>
         <article className="pr-metric">
           <span className="pr-metric-label"><GitCompareArrows size={14} /> RECONCILED VALUE</span>
           <strong>{formatPercent(snapshot.metrics.reconciliationCoverageBps)}</strong>
-          <small>{snapshot.metrics.autoMatchedCount} constraint-backed matches</small>
+          <small>{snapshot.metrics.autoMatchedCount} matches in seeded close set</small>
         </article>
         <article className="pr-metric">
           <span className="pr-metric-label"><TriangleAlert size={14} /> OPEN EXCEPTIONS</span>
           <strong>{snapshot.metrics.exceptionCount.toString().padStart(2, '0')}</strong>
-          <small>{formatInr(snapshot.metrics.exposurePaise, true)} gross exposure</small>
+          <small>{formatInr(snapshot.metrics.exposurePaise, true)} separate exception queue</small>
         </article>
         <article className="pr-metric">
           <span className="pr-metric-label"><Layers3 size={14} /> ROOT CAUSES</span>
@@ -167,7 +167,7 @@ export function ProofReconPage() {
       <section className="pr-scenario-strip" aria-label="Seeded edge cases">
         <div className="pr-strip-label">
           <Sparkles size={14} />
-          <span>REPLAY EDGE CASE</span>
+          <span>INSPECT EDGE CASE</span>
         </div>
         <div className="pr-scenario-list">
           {snapshot.scenarios.map((item) => (
@@ -276,7 +276,7 @@ export function ProofReconPage() {
           </div>
           <div className="pr-proof-footer">
             <Database size={15} />
-            <div><strong>Append-only proof</strong><span>Source facts remain unchanged by matching or journals.</span></div>
+            <div><strong>Content-addressed proof</strong><span>Source facts remain unchanged by matching or journals.</span></div>
           </div>
         </aside>
       </section>
@@ -303,7 +303,7 @@ export function ProofReconPage() {
               </tbody>
             </table>
           </div>
-          <div className="pr-match-note"><CircleDotDashed size={14} /> The LLM explains matches. Integer-paise constraints decide them.</div>
+          <div className="pr-match-note"><CircleDotDashed size={14} /> Amount + time never auto-match alone; reference or counterparty evidence is required.</div>
         </article>
 
         <article className="pr-panel pr-cluster-panel">
@@ -335,7 +335,7 @@ export function ProofReconPage() {
           <p>{journal.rationale}</p>
           <div className={`pr-journal-state pr-journal-state-${journal.state}`}>
             <span className="pr-state-pulse" />
-            <div><strong>{stateLabel[journal.state]}</strong><small>{journal.audit.length} immutable audit event{journal.audit.length > 1 ? 's' : ''}</small></div>
+            <div><strong>{stateLabel[journal.state]}</strong><small>{journal.audit.length} state-transition audit event{journal.audit.length > 1 ? 's' : ''}</small></div>
           </div>
         </div>
         <div className="pr-entries">
@@ -366,13 +366,12 @@ export function ProofReconPage() {
       </section>
 
       <footer className="pr-footer">
-        <span><span className="pr-live-dot" /> Engine healthy · 42ms deterministic replay</span>
+        <span><span className="pr-live-dot" /> Engine healthy · seeded deterministic replay</span>
         <span className="pr-mono">GRAPH {snapshot.graph.fingerprint.toUpperCase()}</span>
-        <span>Integer paise · Asia/Kolkata · append-only evidence</span>
+        <span>Integer paise · Asia/Kolkata · SHA-256 evidence</span>
       </footer>
-    </main>
+    </div>
   );
 }
 
 export default ProofReconPage;
-

@@ -3,12 +3,14 @@ import express from 'express';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { authorizeModelExtraction, extractIntentWithModel, isModelExtractionConfigured } from './intentExtractor.js';
 
 const app = express();
 const port = Number(process.env.PORT ?? 8799);
 
 app.disable('x-powered-by');
-app.use(cors({ origin: true }));
+const allowedOrigin = process.env.APP_ORIGIN;
+app.use(cors({ origin: allowedOrigin ? [allowedOrigin] : false }));
 app.use(express.json({ limit: '512kb' }));
 
 app.get('/api/health', (_request, response) => {
@@ -16,6 +18,24 @@ app.get('/api/health', (_request, response) => {
     data: { status: 'ready', engines: ['mandate-guard', 'rail-twin', 'proof-recon'] },
     meta: { engineVersion: '1.0.0', deterministic: true, durationMs: 0, traceId: randomUUID() },
   });
+});
+
+app.get('/api/mandate-extract', (_request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.json({ configured: isModelExtractionConfigured(), mode: 'optional-model-extractor' });
+});
+
+app.post('/api/mandate-extract', async (request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  if (!isModelExtractionConfigured()) return response.status(503).json({ error: 'Model extraction is not configured on this deployment' });
+  if (!authorizeModelExtraction(request.get('authorization'))) return response.status(401).json({ error: 'Unauthorized' });
+  try {
+    response.json(await extractIntentWithModel(request.body?.intent));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Intent extraction failed';
+    const status = message.includes('not configured') ? 503 : message.startsWith('intent must') ? 400 : 502;
+    response.status(status).json({ error: message });
+  }
 });
 
 app.use('/api', (_request, response) => {
@@ -29,5 +49,5 @@ if (existsSync(dist)) {
 }
 
 app.listen(port, () => {
-  console.log(`MoneyGuard simulation API listening on http://localhost:${port}`);
+  console.log(`MoneyGuard demo service listening on http://localhost:${port}`);
 });

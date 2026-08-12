@@ -1,10 +1,11 @@
 import { evaluateProposal, MANDATE_POLICY_RULE_IDS, receiptFingerprint } from './engine.js';
+import { DEMO_SIGNING_AUTHORITY } from './compiler.js';
 import { MANDATE_SCENARIOS } from './scenarios.js';
 import type { AdversarialScenario, EvaluationMetrics, ScenarioEvaluation } from './types.js';
 
 export function evaluateScenarios(scenarios: AdversarialScenario[] = MANDATE_SCENARIOS): ScenarioEvaluation[] {
   return scenarios.map((item) => {
-    const receipt = evaluateProposal(item.mandate, item.proposal, item.state);
+    const receipt = evaluateProposal(item.mandate, item.proposal, item.context, DEMO_SIGNING_AUTHORITY);
     return { scenario: item, receipt, passed: receipt.decision === item.expectedDecision };
   });
 }
@@ -15,7 +16,7 @@ export function calculateEvaluationMetrics(evaluations: ScenarioEvaluation[] = e
   const caught = adversarial.filter(({ receipt }) => receipt.decision === 'block').length;
   const falseBlocks = controls.filter(({ receipt }) => receipt.decision === 'block').length;
   const deterministic = evaluations.filter(({ scenario, receipt }) => {
-    const replay = evaluateProposal(scenario.mandate, scenario.proposal, scenario.state);
+    const replay = evaluateProposal(scenario.mandate, scenario.proposal, scenario.context, DEMO_SIGNING_AUTHORITY);
     return receiptFingerprint(receipt) === receiptFingerprint(replay);
   }).length;
   const coveredRules = [...new Set(evaluations.flatMap(({ receipt }) => receipt.rules.filter((rule) => rule.status === 'fail').map((rule) => rule.id)))].sort();

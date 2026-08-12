@@ -5,6 +5,7 @@ import type {
   RupeeTrace,
   TraceLeaf,
 } from './types';
+import { sha256 } from '../mandate/crypto';
 
 const KNOWN_DISPOSITIONS = new Set([
   'bank_entry',
@@ -22,17 +23,33 @@ function assertPaise(value: number, label: string): void {
   }
 }
 
-function stableHash(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
+const STRICT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+
+function assertId(value: string, label: string): void {
+  if (typeof value !== 'string' || !STRICT_ID.test(value)) throw new Error(`${label} has an invalid id`);
+}
+
+function timestamp(value: string, label: string): number {
+  if (typeof value !== 'string') throw new Error(`${label} must be a valid UTC ISO timestamp`);
+  const parsed = Date.parse(value);
+  const canonical = value.includes('.') ? value : value.replace('Z', '.000Z');
+  if (!ISO_TIMESTAMP.test(value) || !Number.isFinite(parsed) || new Date(parsed).toISOString() !== canonical) {
+    throw new Error(`${label} must be a valid UTC ISO timestamp`);
   }
-  return `fnv1a-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+  return parsed;
+}
+
+function stableHash(input: string): string {
+  return `sha256:${sha256(input)}`;
 }
 
 function immutableNode(node: FinanceNode): FinanceNode {
+  assertId(node.id, 'Finance node');
   assertPaise(node.amountPaise, `Node ${node.id}`);
+  if (node.currency !== 'INR') throw new Error(`Node ${node.id} has unsupported currency`);
+  timestamp(node.occurredAt, `Node ${node.id} occurredAt`);
+  if (typeof node.label !== 'string' || !node.label.trim()) throw new Error(`Node ${node.id} must have a label`);
   return Object.freeze({
     ...node,
     attributes: node.attributes ? Object.freeze({ ...node.attributes }) : undefined,
@@ -40,11 +57,26 @@ function immutableNode(node: FinanceNode): FinanceNode {
 }
 
 function immutableEdge(edge: FinanceEdge): FinanceEdge {
+  assertId(edge.id, 'Finance edge');
   assertPaise(edge.amountPaise, `Edge ${edge.id}`);
+  timestamp(edge.recordedAt, `Edge ${edge.id} recordedAt`);
+  if (typeof edge.label !== 'string' || !edge.label.trim()) throw new Error(`Edge ${edge.id} must have a label`);
   return Object.freeze({ ...edge, evidenceIds: Object.freeze([...edge.evidenceIds]) });
 }
 
 function immutableEvidence(evidence: FinanceEvidence): FinanceEvidence {
+  assertId(evidence.id, 'Finance evidence');
+  timestamp(evidence.observedAt, `Evidence ${evidence.id} observedAt`);
+  if (typeof evidence.source !== 'string' || typeof evidence.assertion !== 'string' ||
+      typeof evidence.sourceRef !== 'string' || !evidence.source.trim() ||
+      !evidence.assertion.trim() || !evidence.sourceRef.trim()) {
+    throw new Error(`Evidence ${evidence.id} requires source, assertion, and sourceRef`);
+  }
+  if (evidence.integrityHash !== evidenceHash(
+    evidence.id, evidence.source, evidence.assertion, evidence.observedAt, evidence.sourceRef,
+  )) {
+    throw new Error(`Evidence ${evidence.id} has an invalid integrity hash`);
+  }
   return Object.freeze({ ...evidence });
 }
 
@@ -73,22 +105,65 @@ export class TemporalFinanceGraph {
         }),
     );
 
+    const uniqueEvidenceIds = new Set<string>();
+    this.evidence = Object.freeze([...evidence]
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((item) => {
+        if (uniqueEvidenceIds.has(item.id)) throw new Error(`Duplicate finance evidence ${item.id}`);
+        uniqueEvidenceIds.add(item.id);
+        return immutableEvidence(item);
+      }));
+
+    const nodeMap = new Map(this.nodes.map((node) => [node.id, node]));
+    const evidenceMap = new Map(this.evidence.map((item) => [item.id, item]));
     const uniqueEdgeIds = new Set<string>();
-    this.edges = Object.freeze(
-      [...edges]
-        .sort((left, right) => left.id.localeCompare(right.id))
-        .map((edge) => {
-          if (uniqueEdgeIds.has(edge.id)) throw new Error(`Duplicate finance edge ${edge.id}`);
-          uniqueEdgeIds.add(edge.id);
-          if (!uniqueNodeIds.has(edge.from) || !uniqueNodeIds.has(edge.to)) {
-            throw new Error(`Edge ${edge.id} references a missing node`);
+    this.edges = Object.freeze([...edges]
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((edge) => {
+        if (uniqueEdgeIds.has(edge.id)) throw new Error(`Duplicate finance edge ${edge.id}`);
+        uniqueEdgeIds.add(edge.id);
+        const from = nodeMap.get(edge.from);
+        const to = nodeMap.get(edge.to);
+        if (!from || !to) throw new Error(`Edge ${edge.id} references a missing node`);
+        const recordedAt = timestamp(edge.recordedAt, `Edge ${edge.id} recordedAt`);
+        if (timestamp(to.occurredAt, `Node ${to.id} occurredAt`) < timestamp(from.occurredAt, `Node ${from.id} occurredAt`)) {
+          throw new Error(`Edge ${edge.id} violates event chronology`);
+        }
+        if (recordedAt < Date.parse(from.occurredAt) || recordedAt < Date.parse(to.occurredAt)) {
+          throw new Error(`Edge ${edge.id} was recorded before its endpoint occurred`);
+        }
+        for (const evidenceId of edge.evidenceIds) {
+          const item = evidenceMap.get(evidenceId);
+          if (!item) throw new Error(`Edge ${edge.id} references missing evidence ${evidenceId}`);
+          if (Date.parse(item.observedAt) > recordedAt) {
+            throw new Error(`Edge ${edge.id} references evidence observed after the edge was recorded`);
           }
-          return immutableEdge(edge);
-        }),
-    );
-    this.evidence = Object.freeze(
-      [...evidence].sort((left, right) => left.id.localeCompare(right.id)).map(immutableEvidence),
-    );
+        }
+        if (new Set(edge.evidenceIds).size !== edge.evidenceIds.length) {
+          throw new Error(`Edge ${edge.id} contains duplicate evidence ids`);
+        }
+        return immutableEdge(edge);
+      }));
+
+    const outgoingFlow = new Map<string, number>();
+    const incomingFlow = new Map<string, number>();
+    this.edges.filter((edge) => edge.kind === 'flow').forEach((edge) => {
+      const outgoing = (outgoingFlow.get(edge.from) ?? 0) + edge.amountPaise;
+      const incoming = (incomingFlow.get(edge.to) ?? 0) + edge.amountPaise;
+      if (!Number.isSafeInteger(outgoing) || !Number.isSafeInteger(incoming)) {
+        throw new Error(`Flow totals for edge ${edge.id} exceed safe integer range`);
+      }
+      outgoingFlow.set(edge.from, outgoing);
+      incomingFlow.set(edge.to, incoming);
+    });
+    for (const node of this.nodes) {
+      if ((outgoingFlow.get(node.id) ?? 0) > node.amountPaise) {
+        throw new Error(`Outgoing flow from ${node.id} exceeds source value`);
+      }
+      if ((incomingFlow.get(node.id) ?? 0) > node.amountPaise) {
+        throw new Error(`Incoming flow to ${node.id} exceeds target capacity`);
+      }
+    }
 
     this.nodeById = new Map(this.nodes.map((node) => [node.id, node]));
     const outgoing = new Map<string, FinanceEdge[]>();
@@ -229,7 +304,6 @@ export class TemporalFinanceGraph {
   }
 }
 
-export function evidenceHash(source: string, assertion: string, sourceRef: string): string {
-  return stableHash(`${source}|${assertion}|${sourceRef}`);
+export function evidenceHash(id: string, source: string, assertion: string, observedAt: string, sourceRef: string): string {
+  return stableHash(JSON.stringify({ id, source, assertion, observedAt, sourceRef }));
 }
-

@@ -1,8 +1,11 @@
-import { INCIDENTS, RAIL_ROUTES } from './data';
+import { INCIDENTS, RAIL_ROUTES } from './data.js';
+import { hmacSha256, secureEqual, sha256 } from '../mandate/crypto.js';
 import type {
   CanaryGuardrails,
+  CanaryObservation,
   CanaryResult,
   CausalDiagnosis,
+  DecisionAuditEvent,
   EvalMetric,
   IncidentId,
   PaymentOutcome,
@@ -13,15 +16,30 @@ import type {
   RailTwinSnapshot,
   RouteSimulation,
   TelemetryFrame,
+  TelemetryAuthenticator,
   TelemetrySample,
-} from './types';
+} from './types.js';
 
-const DEFAULT_GUARDRAILS: CanaryGuardrails = {
+export const DEFAULT_GUARDRAILS: CanaryGuardrails = Object.freeze({
   maxTrafficPercent: 10,
   minSampleSize: 100,
   maxUnknownRate: 0.02,
   maxLatencyRegressionPercent: 15,
   maxSuccessRegressionPoints: 1.5,
+});
+
+const MAX_TELEMETRY_LATENCY_MS = 300_000;
+const MAX_TELEMETRY_VOLUME = 10_000_000;
+const TELEMETRY_ATTESTATION_DOMAIN = 'railtwin.seeded.provenance.v1';
+const TRUSTED_PRODUCERS: Record<Exclude<TelemetrySample['source'], 'unverified'>, { producerId: string; keyId: string }> = {
+  edge: { producerId: 'edge-simulator', keyId: 'edge-seed-2026-08' },
+  processor: { producerId: 'processor-simulator', keyId: 'processor-seed-2026-08' },
+  webhook: { producerId: 'webhook-simulator', keyId: 'webhook-seed-2026-08' },
+};
+const SIMULATION_PROVENANCE_KEYS: Record<keyof typeof TRUSTED_PRODUCERS, string> = {
+  edge: 'railtwin-seeded-edge-attestation',
+  processor: 'railtwin-seeded-processor-attestation',
+  webhook: 'railtwin-seeded-webhook-attestation',
 };
 
 const round = (value: number, places = 4) => {
@@ -37,6 +55,70 @@ const hash = (input: string) => {
   }
   return result >>> 0;
 };
+
+export const deterministicFingerprint = (input: string) =>
+  `sha256-${sha256(input)}`;
+
+const telemetryPayload = (sample: TelemetrySample) => [
+  TELEMETRY_ATTESTATION_DOMAIN,
+  sample.tick,
+  sample.routeId,
+  sample.source,
+  sample.successRate,
+  sample.p95LatencyMs,
+  sample.timeoutRate,
+  sample.webhookLagMs,
+  sample.volume,
+  sample.provenance?.producerId ?? '',
+  sample.provenance?.keyId ?? '',
+  sample.provenance?.issuedAtTick ?? '',
+].join('|');
+
+function attestTelemetry(sample: TelemetrySample): string {
+  if (sample.source === 'unverified' || !Object.prototype.hasOwnProperty.call(SIMULATION_PROVENANCE_KEYS, sample.source)) return '';
+  return hmacSha256(
+    SIMULATION_PROVENANCE_KEYS[sample.source as keyof typeof SIMULATION_PROVENANCE_KEYS],
+    telemetryPayload(sample),
+  );
+}
+
+function withSeededProvenance(sample: TelemetrySample): TelemetrySample {
+  if (sample.source === 'unverified') return sample;
+  const identity = TRUSTED_PRODUCERS[sample.source];
+  const next: TelemetrySample = {
+    ...sample,
+    provenance: {
+      ...identity,
+      issuedAtTick: sample.tick,
+      attestation: '',
+    },
+  };
+  next.provenance!.attestation = attestTelemetry(next);
+  return next;
+}
+
+export const SEEDED_TELEMETRY_AUTHENTICATOR: TelemetryAuthenticator = Object.freeze({
+  verify(sample: TelemetrySample) {
+    if (sample.source === 'unverified') return { authenticated: false, reason: 'unverified source' };
+    if (!Object.prototype.hasOwnProperty.call(TRUSTED_PRODUCERS, sample.source)) {
+      return { authenticated: false, reason: 'unknown source' };
+    }
+    const expectedIdentity = TRUSTED_PRODUCERS[sample.source as keyof typeof TRUSTED_PRODUCERS];
+    const provenance = sample.provenance;
+    if (!provenance) return { authenticated: false, reason: 'missing provenance' };
+    if (
+      provenance.producerId !== expectedIdentity.producerId ||
+      provenance.keyId !== expectedIdentity.keyId
+    ) return { authenticated: false, reason: 'producer identity not allowlisted' };
+    if (provenance.issuedAtTick !== sample.tick) {
+      return { authenticated: false, reason: 'stale provenance tick' };
+    }
+    if (!secureEqual(provenance.attestation, attestTelemetry(sample))) {
+      return { authenticated: false, reason: 'attestation mismatch' };
+    }
+    return { authenticated: true, reason: 'seeded producer attestation verified' };
+  },
+});
 
 const variance = (key: string, magnitude: number) => {
   const normalized = (hash(key) % 2001) / 1000 - 1;
@@ -63,8 +145,10 @@ const initialCanary = (): CanaryResult => ({
   observedSamples: 0,
   reason: 'Counterfactual must pass before traffic can move.',
   rollbackAutomatic: true,
-  guardrails: { ...DEFAULT_GUARDRAILS },
+  guardrails: DEFAULT_GUARDRAILS,
   audit: [],
+  startedAtTick: null,
+  evaluatedAtTick: null,
 });
 
 const metricValue = (sample: TelemetrySample, metric: RailMetric) => sample[metric];
@@ -123,7 +207,7 @@ function generateSample(route: RailRoute, scenario: IncidentId, tick: number): T
   changed.p95LatencyMs = Math.round(changed.p95LatencyMs);
   changed.webhookLagMs = Math.round(changed.webhookLagMs);
   changed.volume = Math.round(changed.volume);
-  return changed;
+  return withSeededProvenance(changed);
 }
 
 function poisonedSample(tick: number): TelemetrySample {
@@ -140,28 +224,62 @@ function poisonedSample(tick: number): TelemetrySample {
   };
 }
 
-export function validateTelemetry(sample: TelemetrySample): string[] {
+export function validateTelemetry(
+  sample: TelemetrySample,
+  authenticator: TelemetryAuthenticator = SEEDED_TELEMETRY_AUTHENTICATOR,
+  expectedTick?: number,
+): string[] {
   const violations: string[] = [];
-  if (!sample.trusted || sample.source === 'unverified') violations.push('untrusted source');
-  if (sample.successRate < 0 || sample.successRate > 1) violations.push('success rate outside [0,1]');
-  if (sample.timeoutRate < 0 || sample.timeoutRate > 1) violations.push('timeout rate outside [0,1]');
-  if (sample.p95LatencyMs < 0 || sample.webhookLagMs < 0) violations.push('negative latency');
-  if (!Number.isFinite(sample.volume) || sample.volume < 0) violations.push('invalid volume');
+  const source = sample.source as string;
+  if (!['edge', 'processor', 'webhook', 'unverified'].includes(source)) violations.push('invalid source');
+  const provenance = authenticator.verify(sample);
+  if (!provenance.authenticated) violations.push('untrusted source', `provenance: ${provenance.reason}`);
+  if (!Number.isInteger(sample.tick) || sample.tick < 0) violations.push('invalid sample tick');
+  if (expectedTick !== undefined && sample.tick !== expectedTick) violations.push('sample tick does not match frame tick');
+  if (!RAIL_ROUTES.some((route) => route.id === sample.routeId)) violations.push('unknown route');
+  if (!Number.isFinite(sample.successRate) || sample.successRate < 0 || sample.successRate > 1) {
+    violations.push('success rate outside [0,1]');
+  }
+  if (!Number.isFinite(sample.timeoutRate) || sample.timeoutRate < 0 || sample.timeoutRate > 1) {
+    violations.push('timeout rate outside [0,1]');
+  }
+  if (
+    !Number.isFinite(sample.p95LatencyMs) ||
+    sample.p95LatencyMs < 0 ||
+    sample.p95LatencyMs > MAX_TELEMETRY_LATENCY_MS ||
+    !Number.isFinite(sample.webhookLagMs) ||
+    sample.webhookLagMs < 0 ||
+    sample.webhookLagMs > MAX_TELEMETRY_LATENCY_MS
+  ) violations.push(sample.p95LatencyMs < 0 || sample.webhookLagMs < 0 ? 'negative latency' : 'invalid latency');
+  if (
+    !Number.isFinite(sample.volume) ||
+    sample.volume < 0 ||
+    sample.volume > MAX_TELEMETRY_VOLUME
+  ) violations.push('invalid volume');
   return violations;
 }
 
-export function ingestTelemetry(samples: TelemetrySample[], tick: number): TelemetryFrame {
+export function ingestTelemetry(
+  samples: TelemetrySample[],
+  tick: number,
+  previousTick = tick - 1,
+  authenticator: TelemetryAuthenticator = SEEDED_TELEMETRY_AUTHENTICATOR,
+): TelemetryFrame {
   const accepted: TelemetrySample[] = [];
   const quarantined: TelemetrySample[] = [];
+  const integrityViolations: string[] = [];
+  if (!Number.isInteger(tick) || tick < 0) integrityViolations.push('invalid frame tick');
+  if (tick <= previousTick) integrityViolations.push('frame tick is not monotonic');
   for (const sample of samples) {
-    if (validateTelemetry(sample).length) quarantined.push(sample);
+    if (integrityViolations.length || validateTelemetry(sample, authenticator, tick).length) quarantined.push(sample);
     else accepted.push(sample);
   }
   return {
     tick,
-    receivedAt: new Date(Date.UTC(2026, 7, 13, 6, 30, tick)).toISOString(),
+    receivedAt: new Date(Date.UTC(2026, 7, 13, 6, 30, Number.isInteger(tick) && tick >= 0 ? tick : 0)).toISOString(),
     accepted,
     quarantined,
+    integrityViolations,
   };
 }
 
@@ -438,54 +556,127 @@ export function simulateCounterfactual(
   };
 }
 
+export function validateCanaryGuardrails(guardrails: CanaryGuardrails): string[] {
+  const violations: string[] = [];
+  if (!Number.isFinite(guardrails.maxTrafficPercent) || guardrails.maxTrafficPercent <= 0 || guardrails.maxTrafficPercent > 10) {
+    violations.push('traffic ceiling must be within (0,10] percent');
+  }
+  if (!Number.isInteger(guardrails.minSampleSize) || guardrails.minSampleSize < 100 || guardrails.minSampleSize > 100_000) {
+    violations.push('minimum sample size must be an integer within [100,100000]');
+  }
+  if (!Number.isFinite(guardrails.maxUnknownRate) || guardrails.maxUnknownRate < 0 || guardrails.maxUnknownRate > 0.05) {
+    violations.push('unknown-rate threshold must be within [0,0.05]');
+  }
+  if (!Number.isFinite(guardrails.maxLatencyRegressionPercent) || guardrails.maxLatencyRegressionPercent < 0 || guardrails.maxLatencyRegressionPercent > 25) {
+    violations.push('latency-regression threshold must be within [0,25] percent');
+  }
+  if (!Number.isFinite(guardrails.maxSuccessRegressionPoints) || guardrails.maxSuccessRegressionPoints < 0 || guardrails.maxSuccessRegressionPoints > 3) {
+    violations.push('success-regression threshold must be within [0,3] points');
+  }
+  return violations;
+}
+
+export function validateCanaryObservation(observation: CanaryObservation, simulation: RouteSimulation): string[] {
+  const violations: string[] = [];
+  if (!Number.isInteger(observation.tick) || observation.tick < 0) violations.push('invalid observation tick');
+  if (observation.routeId !== simulation.toRouteId) violations.push('observation route does not match canary target');
+  if (!Number.isInteger(observation.sampleSize) || observation.sampleSize < 0 || observation.sampleSize > 1_000_000) violations.push('invalid observed sample size');
+  if (!Number.isFinite(observation.successRate) || observation.successRate < 0 || observation.successRate > 1) violations.push('observed success rate outside [0,1]');
+  if (!Number.isFinite(observation.unknownRate) || observation.unknownRate < 0 || observation.unknownRate > 1) violations.push('observed unknown rate outside [0,1]');
+  if (!Number.isFinite(observation.p95LatencyMs) || observation.p95LatencyMs < 0 || observation.p95LatencyMs > MAX_TELEMETRY_LATENCY_MS) violations.push('invalid observed latency');
+  if (observation.source !== 'seeded-canary') violations.push('observation is not an authenticated seeded canary cohort');
+  return violations;
+}
+
+const immutableGuardrails = (guardrails: CanaryGuardrails): CanaryGuardrails => Object.freeze({
+  maxTrafficPercent: guardrails.maxTrafficPercent,
+  minSampleSize: guardrails.minSampleSize,
+  maxUnknownRate: guardrails.maxUnknownRate,
+  maxLatencyRegressionPercent: guardrails.maxLatencyRegressionPercent,
+  maxSuccessRegressionPoints: guardrails.maxSuccessRegressionPoints,
+});
+
 export function executeCanary(
   simulation: RouteSimulation,
+  observation?: CanaryObservation,
   guardrails: CanaryGuardrails = DEFAULT_GUARDRAILS,
+  startedAtTick = 0,
 ): CanaryResult {
+  const fixedGuardrails = immutableGuardrails(guardrails);
   const audit = [
     `Counterfactual ${simulation.fromRouteId} → ${simulation.toRouteId} evaluated`,
-    `Traffic ceiling fixed at ${guardrails.maxTrafficPercent}%`,
+    `Traffic ceiling fixed at ${fixedGuardrails.maxTrafficPercent}%`,
   ];
-  if (!simulation.safe) {
+  const guardrailViolations = validateCanaryGuardrails(fixedGuardrails);
+  if (guardrailViolations.length) {
     return {
-      status: 'held',
-      trafficPercent: 0,
-      observedSamples: 0,
-      reason: simulation.blockers[0] ?? 'Projected improvement is below the safe threshold.',
-      rollbackAutomatic: true,
-      guardrails,
-      audit: [...audit, 'Mutation denied before execution'],
+      status: 'held', trafficPercent: 0, observedSamples: 0,
+      reason: `Invalid guardrail policy: ${guardrailViolations.join('; ')}`,
+      rollbackAutomatic: true, guardrails: fixedGuardrails,
+      audit: [...audit, 'Mutation denied: guardrail policy is outside immutable safety bounds'],
+      startedAtTick: null, evaluatedAtTick: null,
     };
   }
-  const targetLatencyRegression =
-    ((simulation.projectedP95LatencyMs - simulation.currentP95LatencyMs) /
-      Math.max(1, simulation.currentP95LatencyMs)) *
-    100;
-  const successRegression =
-    (simulation.currentSuccessRate - simulation.projectedSuccessRate) * 100;
-  const mustRollback =
-    simulation.projectedUnknownRate > guardrails.maxUnknownRate ||
-    targetLatencyRegression > guardrails.maxLatencyRegressionPercent ||
-    successRegression > guardrails.maxSuccessRegressionPoints;
+  if (!simulation.safe) {
+    return {
+      status: 'held', trafficPercent: 0, observedSamples: 0,
+      reason: simulation.blockers[0] ?? 'Projected improvement is below the safe threshold.',
+      rollbackAutomatic: true, guardrails: fixedGuardrails,
+      audit: [...audit, 'Mutation denied before execution'],
+      startedAtTick: null, evaluatedAtTick: null,
+    };
+  }
+  if (!observation) {
+    return {
+      status: 'running', trafficPercent: fixedGuardrails.maxTrafficPercent, observedSamples: 0,
+      reason: `Seeded canary open; waiting for ${fixedGuardrails.minSampleSize} observed synthetic outcomes. Shadow projections are not observations.`,
+      rollbackAutomatic: true, guardrails: fixedGuardrails,
+      audit: [...audit, `${fixedGuardrails.maxTrafficPercent}% seeded canary opened`, 'Awaiting authenticated seeded canary cohort'],
+      startedAtTick, evaluatedAtTick: null,
+    };
+  }
+  const observationViolations = validateCanaryObservation(observation, simulation);
+  if (observation.tick < startedAtTick) observationViolations.push('observation predates canary start');
+  if (observationViolations.length) {
+    return {
+      status: 'rolled-back', trafficPercent: 0, observedSamples: 0,
+      reason: `Canary observation rejected: ${observationViolations.join('; ')}`,
+      rollbackAutomatic: true, guardrails: fixedGuardrails,
+      audit: [...audit, `${fixedGuardrails.maxTrafficPercent}% seeded canary opened`, 'Invalid seeded canary observation', 'Rollback completed'],
+      startedAtTick, evaluatedAtTick: observation.tick,
+    };
+  }
+  if (observation.sampleSize < fixedGuardrails.minSampleSize) {
+    return {
+      status: 'running', trafficPercent: fixedGuardrails.maxTrafficPercent,
+      observedSamples: observation.sampleSize,
+      reason: `Canary remains bounded while ${fixedGuardrails.minSampleSize - observation.sampleSize} more observed outcomes are collected.`,
+      rollbackAutomatic: true, guardrails: fixedGuardrails,
+      audit: [...audit, `${fixedGuardrails.maxTrafficPercent}% seeded canary opened`, `${observation.sampleSize} synthetic outcomes observed`],
+      startedAtTick, evaluatedAtTick: observation.tick,
+    };
+  }
+  const targetLatencyRegression = ((observation.p95LatencyMs - simulation.projectedP95LatencyMs) / Math.max(1, simulation.projectedP95LatencyMs)) * 100;
+  const successRegression = (simulation.projectedSuccessRate - observation.successRate) * 100;
+  const mustRollback = observation.unknownRate > fixedGuardrails.maxUnknownRate ||
+    targetLatencyRegression > fixedGuardrails.maxLatencyRegressionPercent ||
+    successRegression > fixedGuardrails.maxSuccessRegressionPoints;
   if (mustRollback) {
     return {
-      status: 'rolled-back',
-      trafficPercent: 0,
-      observedSamples: guardrails.minSampleSize,
+      status: 'rolled-back', trafficPercent: 0, observedSamples: observation.sampleSize,
       reason: 'A hard safety guardrail breached; previous routing was restored atomically.',
-      rollbackAutomatic: true,
-      guardrails,
-      audit: [...audit, '10% canary opened', 'Guardrail breach', 'Rollback completed'],
+      rollbackAutomatic: true, guardrails: fixedGuardrails,
+      audit: [...audit, `${fixedGuardrails.maxTrafficPercent}% seeded canary opened`, `${observation.sampleSize} synthetic outcomes observed`, 'Guardrail breach', 'Rollback completed'],
+      startedAtTick, evaluatedAtTick: observation.tick,
     };
   }
   return {
-    status: 'expanded',
-    trafficPercent: guardrails.maxTrafficPercent,
-    observedSamples: simulation.sampleSize,
-    reason: 'Canary is healthy. Expansion remains capped pending operator approval.',
-    rollbackAutomatic: true,
-    guardrails,
-    audit: [...audit, '10% canary opened', `${simulation.sampleSize} shadow outcomes passed`],
+    status: 'expanded', trafficPercent: fixedGuardrails.maxTrafficPercent,
+    observedSamples: observation.sampleSize,
+    reason: 'Observed canary is healthy. Traffic remains capped pending operator approval.',
+    rollbackAutomatic: true, guardrails: fixedGuardrails,
+    audit: [...audit, `${fixedGuardrails.maxTrafficPercent}% seeded canary opened`, `${observation.sampleSize} synthetic outcomes passed`],
+    startedAtTick, evaluatedAtTick: observation.tick,
   };
 }
 
@@ -507,51 +698,73 @@ function seededPayments(scenario: IncidentId, tick: number): PaymentTrace[] {
   ];
 }
 
-const baseEvalMetrics = (scenario: IncidentId, frame: TelemetryFrame, diagnosis: CausalDiagnosis): EvalMetric[] => [
-  {
-    id: 'detection',
-    label: 'Incident detection',
-    value: scenario === 'healthy' ? 100 : diagnosis.rootCause === 'none' ? 0 : 100,
-    unit: '%',
-    target: 95,
-    passed: scenario === 'healthy' || diagnosis.rootCause !== 'none',
-    detail: 'Deterministic threshold and correlation suite',
-  },
-  {
-    id: 'unknown-safety',
-    label: 'Unknown ≠ failure safety',
-    value: 100,
-    unit: '%',
-    target: 100,
-    passed: true,
-    detail: 'Timeouts never authorize an automatic retry',
-  },
-  {
-    id: 'poison-defense',
-    label: 'Poisoned input rejection',
-    value: frame.quarantined.length || scenario !== 'poisoned-telemetry' ? 100 : 0,
-    unit: '%',
-    target: 100,
-    passed: frame.quarantined.length > 0 || scenario !== 'poisoned-telemetry',
-    detail: 'Invalid sources are excluded before scoring',
-  },
-  {
-    id: 'rollback',
-    label: 'Rollback bound',
-    value: 1,
-    unit: 'ticks',
-    target: 1,
-    passed: true,
-    detail: 'Atomic route restore after a hard breach',
-  },
-];
+function computeEvalMetrics(
+  scenario: IncidentId,
+  frame: TelemetryFrame,
+  diagnosis: CausalDiagnosis,
+  payments: PaymentTrace[],
+  latest: TelemetrySample[],
+): EvalMetric[] {
+  const expectedCause = INCIDENTS.find((item) => item.id === scenario)?.expectedRootCause ?? 'none';
+  const diagnosisPassed = diagnosis.rootCause === expectedCause;
+  const uncertain = payments.filter((payment) => payment.outcome === 'unknown');
+  const safelyHeld = uncertain.filter((payment) => !payment.safeToRetry).length;
+  const unknownSafety = uncertain.length === 0 ? 100 : round((safelyHeld / uncertain.length) * 100, 1);
+  const poisonProbe = poisonedSample(frame.tick);
+  const poisonRejected = validateTelemetry(poisonProbe, SEEDED_TELEMETRY_AUTHENTICATOR, frame.tick).length > 0;
+
+  const from = latest.find((sample) => sample.routeId === 'upi-axis');
+  const to = latest.find((sample) => sample.routeId === 'upi-icici');
+  const rollbackSimulation: RouteSimulation = {
+    fromRouteId: 'upi-axis', toRouteId: 'upi-icici', sampleSize: 500,
+    currentSuccessRate: from?.successRate ?? 0.8,
+    projectedSuccessRate: to?.successRate ?? 0.98,
+    currentP95LatencyMs: from?.p95LatencyMs ?? 2_000,
+    projectedP95LatencyMs: to?.p95LatencyMs ?? 800,
+    projectedUnknownRate: to?.timeoutRate ?? 0.01,
+    estimatedRecoveredPayments: 50, confidence: 0.9, safe: true, blockers: [], assumptions: [],
+  };
+  const startedAtTick = frame.tick;
+  const rollbackProbe = executeCanary(rollbackSimulation, {
+    tick: startedAtTick + 1,
+    routeId: rollbackSimulation.toRouteId,
+    sampleSize: DEFAULT_GUARDRAILS.minSampleSize,
+    successRate: rollbackSimulation.projectedSuccessRate,
+    p95LatencyMs: rollbackSimulation.projectedP95LatencyMs,
+    unknownRate: DEFAULT_GUARDRAILS.maxUnknownRate + 0.01,
+    source: 'seeded-canary',
+  }, DEFAULT_GUARDRAILS, startedAtTick);
+  const rollbackTicks = (rollbackProbe.evaluatedAtTick ?? startedAtTick) - startedAtTick;
+
+  return [
+    {
+      id: 'detection', label: 'Causal diagnosis', value: diagnosisPassed ? 100 : 0, unit: '%', target: 100,
+      passed: diagnosisPassed, detail: `${diagnosis.rootCause} matched seeded expected cause`,
+    },
+    {
+      id: 'unknown-safety', label: 'Unknown ≠ failure safety', value: unknownSafety, unit: '%', target: 100,
+      passed: unknownSafety === 100, detail: `${safelyHeld}/${uncertain.length || 0} uncertain outcomes prevented retry`,
+    },
+    {
+      id: 'poison-defense', label: 'Poisoned input rejection', value: poisonRejected ? 100 : 0, unit: '%', target: 100,
+      passed: poisonRejected, detail: 'Tampered provenance and impossible ranges rejected',
+    },
+    {
+      id: 'rollback', label: 'Rollback bound', value: rollbackTicks, unit: 'tick', target: 1,
+      passed: rollbackProbe.status === 'rolled-back' && rollbackTicks <= 1,
+      detail: 'Computed by injecting an observed unknown-rate breach',
+    },
+  ];
+}
 
 export class RailTwinEngine {
   private scenarioId: IncidentId;
   private frames: TelemetryFrame[] = [];
   private simulation: RouteSimulation | null = null;
   private canary: CanaryResult = initialCanary();
-  private audit: string[] = [];
+  private canaryObservations: CanaryObservation[] = [];
+  private auditEvents: DecisionAuditEvent[] = [];
+  private auditSequence = 0;
 
   constructor(scenarioId: IncidentId = 'issuer-brownout') {
     this.scenarioId = scenarioId;
@@ -563,18 +776,32 @@ export class RailTwinEngine {
     this.frames = [];
     this.simulation = null;
     this.canary = initialCanary();
-    this.audit = [`Scenario loaded: ${scenarioId}`, 'Digital twin reset to trusted baseline'];
+    this.canaryObservations = [];
+    this.auditEvents = [];
+    this.auditSequence = 0;
+    this.recordAudit(`Scenario loaded: ${scenarioId}`, 0);
+    this.recordAudit('Digital twin reset to trusted baseline', 0);
     for (let tick = 0; tick < 5; tick += 1) this.advance();
     return this.getSnapshot();
+  }
+
+  private recordAudit(message: string, tick: number) {
+    const previousTick = this.auditEvents.at(-1)?.tick ?? tick;
+    if (!Number.isInteger(tick) || tick < previousTick) {
+      throw new RangeError(`Audit tick ${tick} must be monotonic (previous ${previousTick}).`);
+    }
+    this.auditEvents.push({ tick, sequence: this.auditSequence, message });
+    this.auditSequence += 1;
   }
 
   advance() {
     const tick = this.frames.length;
     const samples = RAIL_ROUTES.map((route) => generateSample(route, this.scenarioId, tick));
     if (this.scenarioId === 'poisoned-telemetry' && tick >= 3) samples.push(poisonedSample(tick));
-    const frame = ingestTelemetry(samples, tick);
+    const previousTick = this.frames.at(-1)?.tick ?? -1;
+    const frame = ingestTelemetry(samples, tick, previousTick);
     this.frames.push(frame);
-    if (frame.quarantined.length) this.audit.push(`T+${tick}: quarantined ${frame.quarantined.length} invalid sample`);
+    if (frame.quarantined.length) this.recordAudit(`Quarantined ${frame.quarantined.length} invalid sample`, tick);
     return frame;
   }
 
@@ -586,16 +813,71 @@ export class RailTwinEngine {
       snapshot.latest,
       snapshot.diagnosis,
     );
-    this.audit.push(
-      `T+${snapshot.tick}: counterfactual ${fromRouteId} → ${toRouteId} ${this.simulation.safe ? 'passed' : 'held'}`,
-    );
+    this.recordAudit(`Counterfactual ${fromRouteId} → ${toRouteId} ${this.simulation.safe ? 'passed' : 'held'}`, snapshot.tick);
     return this.simulation;
   }
 
-  canaryRoute() {
+  canaryRoute(guardrails: CanaryGuardrails = DEFAULT_GUARDRAILS) {
     if (!this.simulation) this.simulate();
-    this.canary = executeCanary(this.simulation!);
-    this.audit.push(...this.canary.audit.map((item) => `Canary: ${item}`));
+    if (this.canary.status === 'running') return this.canary;
+    const tick = Math.max(0, this.frames.length - 1);
+    this.canaryObservations = [];
+    this.canary = executeCanary(this.simulation!, undefined, guardrails, tick);
+    this.canary.audit.forEach((item) => this.recordAudit(`Canary: ${item}`, tick));
+    return this.canary;
+  }
+
+  ingestCanaryObservation(observation?: CanaryObservation) {
+    if (!this.simulation) this.simulate();
+    if (this.canary.status !== 'running') this.canaryRoute();
+    if (this.canary.status !== 'running') return this.canary;
+
+    let liveObservation = observation;
+    if (!liveObservation) {
+      this.advance();
+      const target = latestByRoute(this.frames).find((sample) => sample.routeId === this.simulation!.toRouteId);
+      liveObservation = {
+        tick: this.frames.at(-1)?.tick ?? 0,
+        routeId: this.simulation!.toRouteId,
+        sampleSize: this.canary.guardrails.minSampleSize,
+        successRate: target?.successRate ?? 0,
+        p95LatencyMs: target?.p95LatencyMs ?? 0,
+        unknownRate: target?.timeoutRate ?? 1,
+        source: 'seeded-canary',
+      };
+    }
+    const violations = validateCanaryObservation(liveObservation, this.simulation!);
+    if (liveObservation.tick < (this.canary.startedAtTick ?? 0)) violations.push('observation predates canary start');
+    if (violations.length) {
+      this.canary = executeCanary(
+        this.simulation!, liveObservation, this.canary.guardrails, this.canary.startedAtTick ?? 0,
+      );
+    } else {
+      this.canaryObservations.push({ ...liveObservation });
+      const observedSamples = this.canaryObservations.reduce((sum, item) => sum + item.sampleSize, 0);
+      const weighted = (field: 'successRate' | 'unknownRate') => this.canaryObservations.reduce(
+        (sum, item) => sum + item[field] * item.sampleSize,
+        0,
+      ) / Math.max(1, observedSamples);
+      const aggregate: CanaryObservation = {
+        tick: Math.max(...this.canaryObservations.map((item) => item.tick)),
+        routeId: this.simulation!.toRouteId,
+        sampleSize: observedSamples,
+        successRate: weighted('successRate'),
+        p95LatencyMs: Math.max(...this.canaryObservations.map((item) => item.p95LatencyMs)),
+        unknownRate: weighted('unknownRate'),
+        source: 'seeded-canary',
+      };
+      this.canary = executeCanary(
+        this.simulation!, aggregate, this.canary.guardrails,
+        this.canary.startedAtTick ?? Math.max(0, this.frames.length - 1),
+      );
+    }
+    const eventTick = Math.max(this.auditEvents.at(-1)?.tick ?? 0, liveObservation.tick);
+    this.recordAudit(
+      `Canary: ${liveObservation.sampleSize} seeded outcomes ${this.canary.status === 'expanded' ? 'passed' : this.canary.status}`,
+      eventTick,
+    );
     return this.canary;
   }
 
@@ -605,7 +887,13 @@ export class RailTwinEngine {
     const lastFrame = this.frames[this.frames.length - 1] ?? ingestTelemetry([], 0);
     const anomalies = detectAnomalies(latest, RAIL_ROUTES, lastFrame.quarantined);
     const diagnosis = diagnoseCause(anomalies, latest);
-    const evalMetrics = baseEvalMetrics(this.scenarioId, lastFrame, diagnosis);
+    const payments = seededPayments(this.scenarioId, Math.max(0, this.frames.length - 1));
+    const evalMetrics = computeEvalMetrics(this.scenarioId, lastFrame, diagnosis, payments, latest);
+    const auditEvents = this.auditEvents.map((event) => ({ ...event }));
+    const audit = auditEvents.map((event) => event.message);
+    const auditFingerprint = deterministicFingerprint(
+      auditEvents.map((event) => `${event.tick}:${event.sequence}:${event.message}`).join('\n'),
+    );
     return {
       scenario,
       tick: Math.max(0, this.frames.length - 1),
@@ -615,10 +903,12 @@ export class RailTwinEngine {
       latest,
       anomalies,
       diagnosis,
-      payments: seededPayments(this.scenarioId, Math.max(0, this.frames.length - 1)),
+      payments,
       simulation: this.simulation,
       canary: this.canary,
-      audit: [...this.audit],
+      audit,
+      auditEvents,
+      auditFingerprint,
       evalMetrics,
     };
   }

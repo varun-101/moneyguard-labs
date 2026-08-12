@@ -21,7 +21,7 @@ Submit **MandateGuard** as the flagship despite RailTwin's one-point rubric lead
 ## Verified
 
 - Clean production build and full TypeScript check.
-- 50 deterministic tests across all three engines.
+- Deterministic engine tests plus typed model-boundary tests.
 - Dependency audit at zero known vulnerabilities.
 - No-login seeded demos; no credentials or external model required.
 - Desktop and mobile browser inspection.

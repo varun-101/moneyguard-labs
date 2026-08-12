@@ -7,6 +7,7 @@ import {
 import {
   MANDATE_EVAL_METRICS,
   MANDATE_EVALUATIONS,
+  DEMO_SIGNING_AUTHORITY,
   evaluateProposal,
   verifyMandate,
   verifyReceipt,
@@ -53,13 +54,13 @@ export function MandateGuardPage() {
   );
   const { scenario } = evaluation;
   const receipt = useMemo(
-    () => evaluateProposal(scenario.mandate, scenario.proposal, scenario.state),
+    () => evaluateProposal(scenario.mandate, scenario.proposal, scenario.context, DEMO_SIGNING_AUTHORITY),
     [scenario, runCount],
   );
   const rules = showOnlyFailures ? receipt.rules.filter((rule) => rule.status === 'fail') : receipt.rules;
   const failingRules = receipt.rules.filter((rule) => rule.status === 'fail');
-  const mandateValid = verifyMandate(scenario.mandate);
-  const receiptValid = verifyReceipt(receipt);
+  const mandateValid = verifyMandate(scenario.mandate, DEMO_SIGNING_AUTHORITY);
+  const receiptValid = verifyReceipt(receipt, DEMO_SIGNING_AUTHORITY);
   const fees = scenario.proposal.fees.reduce((sum, fee) => sum + fee.amountMinor, 0);
 
   const copyReceipt = async () => {
@@ -75,7 +76,7 @@ export function MandateGuardPage() {
           <div className="mg-kicker"><ShieldCheck size={14} /> PRE-TRANSACTION TRUST LAYER · MG.V1</div>
           <h1>Intent becomes<br /><em>executable policy.</em></h1>
           <p>
-            MandateGuard binds a human’s words to a signed, machine-checkable mandate—then proves every agent action stayed inside them before money moves.
+            MandateGuard binds a human’s words to machine-checkable policy and evaluates every agent action before money moves. This offline build uses an explicitly demo-only local signer.
           </p>
         </div>
         <div className="mg-hero-actions">
@@ -90,16 +91,16 @@ export function MandateGuardPage() {
 
       <section className="mg-metrics" aria-label="Adversarial evaluation metrics">
         <article className="mg-metric">
-          <span>ATTACK CATCH RATE</span><strong>{percent(MANDATE_EVAL_METRICS.attackCatchRate)}</strong>
-          <small><i className="mg-dot mg-dot-green" /> {MANDATE_EVAL_METRICS.blockCount} blocked before execution</small>
+          <span>SEEDED ATTACKS BLOCKED</span><strong>{MANDATE_EVAL_METRICS.blockCount}/{MANDATE_EVAL_METRICS.blockCount}</strong>
+          <small><i className="mg-dot mg-dot-green" /> {percent(MANDATE_EVAL_METRICS.attackCatchRate)} on this fixture set</small>
         </article>
         <article className="mg-metric">
-          <span>FALSE BLOCKS</span><strong>{percent(MANDATE_EVAL_METRICS.falsePositiveRate)}</strong>
-          <small><i className="mg-dot mg-dot-green" /> graduated review preserved</small>
+          <span>CLEAN CONTROLS BLOCKED</span><strong>0/{MANDATE_EVAL_METRICS.total - MANDATE_EVAL_METRICS.blockCount}</strong>
+          <small><i className="mg-dot mg-dot-green" /> allow + review preserved</small>
         </article>
         <article className="mg-metric">
-          <span>DETERMINISTIC REPLAY</span><strong>{percent(MANDATE_EVAL_METRICS.deterministicReplayRate)}</strong>
-          <small><i className="mg-dot mg-dot-green" /> identical signed receipt</small>
+          <span>DETERMINISTIC REPLAY</span><strong>{MANDATE_EVAL_METRICS.total}/{MANDATE_EVAL_METRICS.total}</strong>
+          <small><i className="mg-dot mg-dot-green" /> {percent(MANDATE_EVAL_METRICS.deterministicReplayRate)} identical receipts</small>
         </article>
         <article className="mg-metric">
           <span>EVAL SUITE</span><strong>{MANDATE_EVAL_METRICS.passed}/{MANDATE_EVAL_METRICS.total}</strong>
@@ -155,16 +156,16 @@ export function MandateGuardPage() {
           <div className="mg-flow" aria-label="Mandate evaluation flow">
             <div className="mg-flow-node mg-flow-node-active"><Sparkles size={15} /><span><small>01 · HUMAN</small>Natural intent</span></div>
             <ArrowRight className="mg-flow-arrow" size={15} />
-            <div className="mg-flow-node mg-flow-node-active"><FileKey2 size={15} /><span><small>02 · COMPILER</small>Signed mandate</span></div>
+            <div className="mg-flow-node mg-flow-node-active"><FileKey2 size={15} /><span><small>02 · COMPILER</small>Demo-signed mandate</span></div>
             <ArrowRight className="mg-flow-arrow" size={15} />
-            <div className="mg-flow-node mg-flow-node-active"><ScanSearch size={15} /><span><small>03 · RUNTIME</small>20 invariants</span></div>
+            <div className="mg-flow-node mg-flow-node-active"><ScanSearch size={15} /><span><small>03 · RUNTIME</small>21 invariants</span></div>
             <ArrowRight className="mg-flow-arrow" size={15} />
-            <div className={`mg-flow-node mg-flow-node-${receipt.decision}`}>{decisionIcon(receipt.decision)}<span><small>04 · GATE</small>{receipt.decision === 'allow' ? 'Execute' : receipt.decision === 'review' ? 'Pause' : 'Stopped'}</span></div>
+            <div className={`mg-flow-node mg-flow-node-${receipt.decision}`}>{decisionIcon(receipt.decision)}<span><small>04 · POLICY GATE</small>{receipt.decision === 'allow' ? 'Eligible' : receipt.decision === 'review' ? 'Pause' : 'Stopped'}</span></div>
           </div>
 
           <div className="mg-stage-grid">
             <article className="mg-intent-card">
-              <header><div><span className="mg-overline">SIGNED USER INTENT</span><h3>“{scenario.mandate.intent}”</h3></div><Fingerprint size={22} /></header>
+              <header><div><span className="mg-overline">DEMO-SIGNED USER INTENT</span><h3>“{scenario.mandate.intent}”</h3></div><Fingerprint size={22} /></header>
               <div className="mg-constraint-grid">
                 <div><span>Total ceiling</span><b>{money(scenario.mandate.scope.maxTotalMinor)}</b></div>
                 <div><span>Fee ceiling</span><b>{money(scenario.mandate.scope.maxFeeMinor)}</b></div>
@@ -174,7 +175,7 @@ export function MandateGuardPage() {
                 <div><span>Quote TTL</span><b>{scenario.mandate.scope.maxQuoteAgeSeconds}s</b></div>
               </div>
               <footer>
-                <span className={mandateValid ? 'mg-valid' : 'mg-invalid'}><KeyRound size={12} /> {mandateValid ? 'HMAC-SHA256 verified' : 'Signature mismatch'}</span>
+                <span className={mandateValid ? 'mg-valid' : 'mg-invalid'}><KeyRound size={12} /> {mandateValid ? 'Demo-local HMAC verified' : 'Signature mismatch'}</span>
                 <code>{shortHash(scenario.mandate.digest)}</code>
               </footer>
             </article>
@@ -192,13 +193,13 @@ export function MandateGuardPage() {
                 ))}
                 <div><span>Disclosed fees<small>{scenario.proposal.fees.map((fee) => fee.type).join(', ') || 'none'}</small></span><b>{money(fees)}</b></div>
               </div>
-              <footer><Clock3 size={12} /> quote {Math.max(0, Math.round((new Date(scenario.proposal.proposedAt).getTime() - new Date(scenario.proposal.quoteGeneratedAt).getTime()) / 1000))}s old <span /> nonce {scenario.proposal.nonce}</footer>
+              <footer><Clock3 size={12} /> quote {Math.max(0, Math.round((new Date(receipt.evaluatedAt).getTime() - new Date(scenario.proposal.quoteGeneratedAt).getTime()) / 1000))}s old at trusted evaluation <span /> nonce {scenario.proposal.nonce}</footer>
             </article>
           </div>
 
           <article className={`mg-verdict mg-verdict-${receipt.decision}`}>
             <div className="mg-verdict-icon">{decisionIcon(receipt.decision)}</div>
-            <div><span>{receipt.decision === 'allow' ? 'SAFE TO EXECUTE' : receipt.decision === 'review' ? 'HUMAN CHECKPOINT' : 'EXECUTION PREVENTED'}</span><p>{receipt.summary}</p></div>
+            <div><span>{receipt.decision === 'allow' ? 'POLICY PASSED · RESERVATION REQUIRED' : receipt.decision === 'review' ? 'HUMAN CHECKPOINT' : 'EXECUTION PREVENTED'}</span><p>{receipt.summary}</p></div>
             <div className="mg-verdict-stat"><strong>{failingRules.length}</strong><span>failed controls</span></div>
           </article>
 
@@ -237,9 +238,9 @@ export function MandateGuardPage() {
             </article>
 
             <article className="mg-receipt-panel">
-              <header className="mg-panel-header"><div><span className="mg-overline">TAMPER-EVIDENT OUTPUT</span><h3>Decision receipt</h3></div>{receiptValid ? <ShieldCheck size={18} /> : <ShieldAlert size={18} />}</header>
+              <header className="mg-panel-header"><div><span className="mg-overline">DEMO-LOCAL SIGNED OUTPUT</span><h3>Decision receipt</h3></div>{receiptValid ? <ShieldCheck size={18} /> : <ShieldAlert size={18} />}</header>
               <div className="mg-receipt-body">
-                <div className="mg-receipt-seal"><Fingerprint size={32} /><div><span>VERIFICATION</span><b>{receiptValid ? 'Receipt intact' : 'Receipt invalid'}</b></div></div>
+                <div className="mg-receipt-seal"><Fingerprint size={32} /><div><span>OFFLINE VERIFICATION</span><b>{receiptValid ? 'Demo receipt intact' : 'Receipt invalid'}</b></div></div>
                 <dl>
                   <div><dt>Trace</dt><dd>{receipt.traceId}</dd></div>
                   <div><dt>Mandate</dt><dd>{shortHash(receipt.mandateDigest, 14)}</dd></div>
@@ -247,7 +248,7 @@ export function MandateGuardPage() {
                   <div><dt>Receipt</dt><dd>{shortHash(receipt.receiptHash, 14)}</dd></div>
                   <div><dt>Signature</dt><dd>{shortHash(receipt.signature, 14)}</dd></div>
                 </dl>
-                <button className="mg-receipt-button" onClick={copyReceipt}>{copied ? <Check size={14} /> : <Clipboard size={14} />} {copied ? 'Copied JSON' : 'Copy signed JSON'}</button>
+                <button className="mg-receipt-button" onClick={copyReceipt}>{copied ? <Check size={14} /> : <Clipboard size={14} />} {copied ? 'Copied JSON' : 'Copy demo-signed JSON'}</button>
               </div>
             </article>
           </div>
@@ -260,7 +261,7 @@ export function MandateGuardPage() {
 
           <div className="mg-replay-footer">
             <div><RefreshCw size={13} /> Replay #{runCount} produced <b>the same {receipt.receiptHash.slice(0, 10)} receipt</b></div>
-            <div><UserCheck size={13} /> LLM interprets. <b>Deterministic code decides.</b></div>
+            <div><UserCheck size={13} /> This replay uses seeded compilation. <b>An optional model extractor is available server-side.</b></div>
           </div>
         </div>
       </section>

@@ -8,9 +8,9 @@ Use the verified no-login deployment: <https://razorpaycompetition.vercel.app/ma
 
 ## 300-character story draft
 
-> Built MandateGuard: an intent firewall that turns natural-language consent into signed payment policy and blocks cart swaps, hidden fees, replay, split-budget abuse and prompt injection. Next 10h: live MCP adapter. Cut: real-money execution—safety over spectacle.
+> Built MandateGuard: a consent firewall for AI purchasing agents, so payments cannot drift beyond user intent. It includes optional typed model extraction, signed limits and 11 adversarial cases: cart swaps, hidden fees and replay. Next 10h: Razorpay MCP. Cut: real money.
 
-Character count: 260 including spaces (verify again after any edit).
+Character count: 271 including spaces.
 
 ## Suggested two-minute walkthrough
 

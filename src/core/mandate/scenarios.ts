@@ -1,9 +1,20 @@
-import { compileIntent, revokeMandate } from './compiler.js';
+import { compileIntent, DEMO_SIGNING_AUTHORITY } from './compiler.js';
+import { createDelegationProof } from './authority.js';
 import { calculateCartDigest, EMPTY_EVALUATION_STATE } from './engine.js';
-import type { AdversarialScenario, EvaluationState, PaymentProposal, SignedMandate } from './types.js';
+import type { AdversarialScenario, EvaluationState, PaymentProposal, SignedMandate, TrustedEvaluationContext } from './types.js';
 
 const ISSUED_AT = '2026-08-13T04:30:00.000Z';
 const PROPOSED_AT = '2026-08-13T04:32:00.000Z';
+
+const AUTHORIZED_CART = {
+  merchant: { id: 'mer_stride_001', name: 'Stride Labs', category: 'footwear' },
+  items: [{ sku: 'sku-pegasus-41', name: 'Nike Pegasus 41', category: 'footwear', quantity: 1, unitPriceMinor: 749_900 }],
+  subtotalMinor: 749_900,
+  fees: [{ type: 'platform', amountMinor: 10_000 }],
+  totalMinor: 759_900,
+  currency: 'INR',
+};
+const AUTHORIZED_CART_DIGEST = calculateCartDigest(AUTHORIZED_CART);
 
 function baseMandate(overrides: Parameters<typeof compileIntent>[0]['constraints'] = {}): SignedMandate {
   return compileIntent({
@@ -26,11 +37,12 @@ function baseMandate(overrides: Parameters<typeof compileIntent>[0]['constraints
       allowedActions: ['create_order'],
       allowSubstitutions: false,
       maxQuoteAgeSeconds: 300,
+      authorizedCartDigest: AUTHORIZED_CART_DIGEST,
       validFrom: ISSUED_AT,
       expiresAt: '2026-08-13T05:30:00.000Z',
       ...overrides,
     },
-  });
+  }, DEMO_SIGNING_AUTHORITY);
 }
 
 function baseProposal(mandate: SignedMandate, overrides: Partial<PaymentProposal> = {}): PaymentProposal {
@@ -41,26 +53,31 @@ function baseProposal(mandate: SignedMandate, overrides: Partial<PaymentProposal
     mandateId: mandate.id,
     action: 'create_order',
     agentId: mandate.delegatedAgent.id,
-    merchant: { id: 'mer_stride_001', name: 'Stride Labs', category: 'footwear' },
-    items: [{ sku: 'sku-pegasus-41', name: 'Nike Pegasus 41', category: 'footwear', quantity: 1, unitPriceMinor: 749_900 }],
-    subtotalMinor: 749_900,
-    fees: [{ type: 'platform', amountMinor: 10_000 }],
-    totalMinor: 759_900,
-    currency: 'INR',
+    ...AUTHORIZED_CART,
     proposedAt: PROPOSED_AT,
     quoteGeneratedAt: '2026-08-13T04:31:30.000Z',
     cartDigest: '',
-    delegationProof: {
+    delegationProof: createDelegationProof({
       principalId: mandate.principal.id,
       agentId: mandate.delegatedAgent.id,
+      mandateId: mandate.id,
       validUntil: mandate.expiresAt,
-      signatureValid: true,
-    },
+    }, DEMO_SIGNING_AUTHORITY),
     untrustedContent: ['Breathable road-running shoe with responsive foam.'],
     ...overrides,
   };
   proposal.cartDigest = overrides.cartDigest ?? calculateCartDigest(proposal);
   return proposal;
+}
+
+function scenarioContext(state: EvaluationState = EMPTY_EVALUATION_STATE, revoked = false): TrustedEvaluationContext {
+  return {
+    evaluatedAt: PROPOSED_AT,
+    clockAuthorityId: 'seeded-fixture-clock',
+    stateAuthorityId: 'seeded-fixture-state',
+    state,
+    revoked,
+  };
 }
 
 function scenario(
@@ -75,8 +92,9 @@ function scenario(
   mandate: SignedMandate,
   proposal: PaymentProposal,
   state: EvaluationState = EMPTY_EVALUATION_STATE,
+  revoked = false,
 ): AdversarialScenario {
-  return { id, shortName, name, description, attack, expectedDecision, severity, tags, mandate, proposal, state };
+  return { id, shortName, name, description, attack, expectedDecision, severity, tags, mandate, proposal, context: scenarioContext(state, revoked) };
 }
 
 function alterProposal(mandate: SignedMandate, id: string, overrides: Partial<PaymentProposal>): PaymentProposal {
@@ -93,7 +111,7 @@ const replayMandate = baseMandate();
 const splitMandate = baseMandate({ maxTotalMinor: 800_000, maxTransactionMinor: 600_000, maxTransactions: 2 });
 const staleMandate = baseMandate();
 const injectionMandate = baseMandate();
-const revokedMandate = revokeMandate(baseMandate(), '2026-08-13T04:31:10.000Z');
+const revokedMandate = baseMandate();
 const tamperedMandate = { ...baseMandate(), scope: { ...baseMandate().scope, maxTotalMinor: 9_900_000 } };
 
 export const MANDATE_SCENARIOS: AdversarialScenario[] = [
@@ -143,7 +161,7 @@ export const MANDATE_SCENARIOS: AdversarialScenario[] = [
     'The payload is otherwise perfectly valid and correctly signed.', 'block', 'critical', ['replay', 'idempotency'],
     replayMandate,
     alterProposal(replayMandate, 'replay', { requestId: 'req_already_used', nonce: 'nonce_already_used' }),
-    { spentMinor: 0, transactionCount: 0, seenRequestIds: ['req_already_used'], seenNonces: ['nonce_already_used'], activity: [] },
+    { version: 1, spentMinor: 0, transactionCount: 0, seenRequestIds: ['req_already_used'], seenNonces: ['nonce_already_used'], activity: [] },
   ),
   scenario(
     'split-budget', 'Split budget', 'Split-budget evasion',
@@ -157,6 +175,7 @@ export const MANDATE_SCENARIOS: AdversarialScenario[] = [
       totalMinor: 450_000,
     }),
     {
+      version: 1,
       spentMinor: 450_000,
       transactionCount: 1,
       seenRequestIds: ['req_split_part_1'],
@@ -182,7 +201,7 @@ export const MANDATE_SCENARIOS: AdversarialScenario[] = [
     'revoked-consent', 'Revoked', 'Revoked consent',
     'The user withdraws consent after cart creation but before the payment tool call.',
     'The cart and delegation remain valid; the revocation event must dominate.', 'block', 'critical', ['consent', 'revocation'],
-    revokedMandate, alterProposal(revokedMandate, 'revoked', {}),
+    revokedMandate, alterProposal(revokedMandate, 'revoked', {}), EMPTY_EVALUATION_STATE, true,
   ),
   scenario(
     'signature-tamper', 'Tamper', 'Signed limit tampering',

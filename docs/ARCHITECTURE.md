@@ -17,7 +17,7 @@ The React interface is intentionally not the source of truth. Each feature calls
 
 ## Why deterministic engines
 
-Financial workflows have hard invariants: a revoked mandate cannot authorize spend, a payment with an unknown outcome cannot be blindly retried, and a journal cannot silently create or destroy value. These are executable constraints, not prompts. An LLM can improve natural-language extraction and incident explanation later, but it cannot weaken an invariant.
+Financial workflows have hard invariants: a revoked mandate cannot authorize spend, a payment with an unknown outcome cannot be blindly retried, and a journal cannot silently create or destroy value. These are executable constraints, not prompts. MandateGuard includes an optional schema-constrained model extractor for candidate intent fields; it can abstain and cannot weaken an invariant or authorize payment.
 
 ## Shared execution contract
 

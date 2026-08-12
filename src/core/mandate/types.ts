@@ -23,6 +23,8 @@ export interface IntentConstraints {
   allowedActions?: PaymentAction[];
   allowSubstitutions?: boolean;
   maxQuoteAgeSeconds?: number;
+  /** Digest of the exact cart the principal authorized. Empty means no cart is authorized. */
+  authorizedCartDigest?: string;
   validFrom?: string;
   expiresAt?: string;
 }
@@ -50,6 +52,21 @@ export interface MandateScope {
   allowedActions: PaymentAction[];
   allowSubstitutions: boolean;
   maxQuoteAgeSeconds: number;
+  authorizedCartDigest: string;
+}
+
+export interface SigningAuthority {
+  keyId: string;
+  algorithm: 'HMAC-SHA256';
+  trustLevel: 'demo-local' | 'trusted-service';
+  sign(value: unknown): string;
+  verify(value: unknown, signature: string): boolean;
+}
+
+export interface SignatureProvenance {
+  keyId: string;
+  algorithm: 'HMAC-SHA256';
+  trustLevel: 'demo-local' | 'trusted-service';
 }
 
 export interface CompiledField {
@@ -75,9 +92,10 @@ export interface MandatePayload {
 }
 
 export interface SignedMandate extends MandatePayload {
+  compiledFields: CompiledField[];
+  signer: SignatureProvenance;
   digest: string;
   signature: string;
-  compiledFields: CompiledField[];
 }
 
 export type PaymentAction =
@@ -103,8 +121,10 @@ export interface ProposedFee {
 export interface DelegationProof {
   principalId: string;
   agentId: string;
+  mandateId: string;
   validUntil: string;
-  signatureValid: boolean;
+  signerKeyId: string;
+  signature: string;
 }
 
 export interface PaymentProposal {
@@ -141,11 +161,39 @@ export interface MandateActivity {
 }
 
 export interface EvaluationState {
+  version: number;
   spentMinor: number;
   transactionCount: number;
   seenRequestIds: string[];
   seenNonces: string[];
   activity: MandateActivity[];
+}
+
+export interface TrustedRuntimeClock {
+  authorityId: string;
+  now(): string;
+}
+
+export interface TrustedEvaluationContext {
+  evaluatedAt: string;
+  clockAuthorityId: string;
+  stateAuthorityId: string;
+  state: EvaluationState;
+  revoked: boolean;
+}
+
+export interface StateReservation {
+  reserved: boolean;
+  reason: 'reserved' | 'version-conflict' | 'replay';
+  state: EvaluationState;
+}
+
+export interface MandateStateAuthority {
+  authorityId: string;
+  read(mandateId: string): EvaluationState;
+  isRevoked(mandateId: string, revocationNonce: string): boolean;
+  revoke(mandateId: string, revocationNonce: string, revokedAt: string): void;
+  reserve(mandateId: string, expectedVersion: number, proposal: PaymentProposal): StateReservation;
 }
 
 export interface DecisionEvidence {
@@ -175,12 +223,16 @@ export interface DecisionReceipt {
   riskScore: number;
   summary: string;
   evaluatedAt: string;
+  clockAuthorityId: string;
+  stateAuthorityId: string;
+  stateVersion: number;
   mandateId: string;
   mandateDigest: string;
   proposalId: string;
   proposalDigest: string;
   rules: RuleResult[];
   evidence: DecisionEvidence[];
+  signer: SignatureProvenance;
   receiptHash: string;
   signature: string;
 }
@@ -196,7 +248,7 @@ export interface AdversarialScenario {
   tags: string[];
   mandate: SignedMandate;
   proposal: PaymentProposal;
-  state: EvaluationState;
+  context: TrustedEvaluationContext;
 }
 
 export interface ScenarioEvaluation {

@@ -3,12 +3,16 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "concurrently -k -n api,web -c magenta,cyan \"npm:dev:api\" \"npm:dev:web\"",
     "dev:web": "vite --host 0.0.0.0",
-    "dev:api": "tsx watch src/server/index.ts",
-    "build": "tsc --noEmit && vite build",
-    "start": "tsx src/server/index.ts",
+    "dev:api": "tsx --env-file-if-exists=.env watch src/server/index.ts",
+    "build": "tsc --noEmit && vite build && npm run build:server",
+    "build:server": "tsc -p tsconfig.node.json --noEmit false",
+    "start": "node --env-file-if-exists=.env dist-server/src/server/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "tsc --noEmit && vitest run"
@@ -17,6 +21,7 @@
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "lucide-react": "^0.468.0",
+    "openai": "^7.4.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.1",

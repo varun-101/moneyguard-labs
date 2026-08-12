@@ -68,6 +68,7 @@ export interface RupeeTrace {
 export interface ReconcileRecord {
   id: string;
   amountPaise: number;
+  currency: 'INR';
   occurredAt: string;
   reference?: string;
   counterparty?: string;
@@ -95,6 +96,7 @@ export interface ReconciliationConfig {
   fuzzyWindowMs?: number;
   maxGroupSize?: number;
   minimumFuzzyScore?: number;
+  minimumReferenceSimilarity?: number;
 }
 
 export interface ReconciliationResult {
@@ -154,6 +156,7 @@ export interface JournalEntry {
   account: string;
   side: 'debit' | 'credit';
   amountPaise: number;
+  currency: 'INR';
   memo: string;
 }
 
@@ -205,4 +208,3 @@ export interface ProofReconMetrics {
   exposurePaise: number;
   reversibleJournalCount: number;
 }
-

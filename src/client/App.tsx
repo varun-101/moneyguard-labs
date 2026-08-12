@@ -31,7 +31,7 @@ function Shell() {
           <span>MoneyGuard <i>Labs</i></span>
         </NavLink>
 
-        <nav className={menuOpen ? 'main-nav open' : 'main-nav'} aria-label="Prototype navigation">
+        <nav id="prototype-navigation" className={menuOpen ? 'main-nav open' : 'main-nav'} aria-label="Prototype navigation">
           {products.map(({ to, label, phase, icon: Icon }) => (
             <NavLink key={to} to={to} onClick={() => setMenuOpen(false)}>
               <Icon size={15} />
@@ -41,12 +41,18 @@ function Shell() {
           ))}
         </nav>
 
-        <div className="system-state" title={apiReady ? 'Simulation API connected' : 'The demos remain available offline'}>
+        <div className="system-state" title={apiReady ? 'Demo health endpoint connected' : 'The browser demos remain available offline'}>
           <span className={apiReady ? 'status-dot online' : 'status-dot'} />
-          <span>{apiReady === null ? 'checking' : apiReady ? 'simulator online' : 'offline engine'}</span>
+          <span>{apiReady === null ? 'checking' : apiReady ? 'demo service online' : 'browser engines ready'}</span>
         </div>
 
-        <button className="menu-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Toggle menu">
+        <button
+          className="menu-button"
+          onClick={() => setMenuOpen((open) => !open)}
+          aria-label="Toggle menu"
+          aria-expanded={menuOpen}
+          aria-controls="prototype-navigation"
+        >
           {menuOpen ? <X /> : <Menu />}
         </button>
       </header>
@@ -66,7 +72,7 @@ function Shell() {
       </main>
 
       <footer className="site-footer">
-        <span><Activity size={14} /> Three deterministic engines. Synthetic data. No credentials.</span>
+        <span><Activity size={14} /> Deterministic authorization. Synthetic data. No payment credentials.</span>
         <span>Built for Razorpay AI Builders · 2026</span>
       </footer>
     </div>

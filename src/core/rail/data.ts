@@ -1,4 +1,4 @@
-import type { IncidentScenario, RailRoute } from './types';
+import type { IncidentScenario, RailRoute } from './types.js';
 
 const base = (
   successRate: number,

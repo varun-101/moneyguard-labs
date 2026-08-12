@@ -9,5 +9,5 @@
     "outDir": "dist-server",
     "types": ["node"]
   },
-  "include": ["src/server", "src/core", "src/shared", "vite.config.ts"]
+  "include": ["src/server"]
 }

@@ -38,7 +38,7 @@ const evidence: readonly FinanceEvidence[] = [
   assertion,
   observedAt,
   sourceRef,
-  integrityHash: evidenceHash(source, assertion, sourceRef),
+  integrityHash: evidenceHash(id, source, assertion, observedAt, sourceRef),
 }));
 
 const edges: readonly FinanceEdge[] = [
@@ -51,16 +51,16 @@ const edges: readonly FinanceEdge[] = [
 ];
 
 export const seededExpectedRecords: readonly ReconcileRecord[] = Object.freeze([
-  { id: 'expected-settlement-9302', amountPaise: 1_218_000, occurredAt: '2026-08-12T06:00:00.000Z', reference: 'UTR5521', counterparty: 'Razorpay Settlements', label: 'Expected net settlement ST9302', nodeId: 'set-9302' },
-  { id: 'expected-settlement-9303', amountPaise: 649_999, occurredAt: '2026-08-12T06:00:00.000Z', reference: 'UTR-9924-A', counterparty: 'Razorpay Settlements', label: 'Rounded net settlement ST9303' },
-  { id: 'expected-refund-a', amountPaise: 30_000, occurredAt: '2026-08-12T07:00:00.000Z', reference: 'RF-A', counterparty: 'Customer Refunds', label: 'Split refund leg A' },
-  { id: 'expected-refund-b', amountPaise: 20_000, occurredAt: '2026-08-12T07:00:01.000Z', reference: 'RF-B', counterparty: 'Customer Refunds', label: 'Split refund leg B' },
+  { id: 'expected-settlement-9302', amountPaise: 1_218_000, currency: 'INR', occurredAt: '2026-08-12T06:00:00.000Z', reference: 'UTR5521', counterparty: 'Razorpay Settlements', label: 'Expected net settlement ST9302', nodeId: 'set-9302' },
+  { id: 'expected-settlement-9303', amountPaise: 649_999, currency: 'INR', occurredAt: '2026-08-12T06:00:00.000Z', reference: 'UTR-9924-A', counterparty: 'Razorpay Settlements', label: 'Rounded net settlement ST9303' },
+  { id: 'expected-refund-a', amountPaise: 30_000, currency: 'INR', occurredAt: '2026-08-12T07:00:00.000Z', reference: 'RF-A', counterparty: 'Customer Refunds', label: 'Split refund leg A' },
+  { id: 'expected-refund-b', amountPaise: 20_000, currency: 'INR', occurredAt: '2026-08-12T07:00:01.000Z', reference: 'RF-B', counterparty: 'Customer Refunds', label: 'Split refund leg B' },
 ]);
 
 export const seededObservedRecords: readonly ReconcileRecord[] = Object.freeze([
-  { id: 'observed-bank-5521', amountPaise: 1_218_000, occurredAt: '2026-08-12T06:15:00.000Z', reference: 'UTR5521', counterparty: 'Razorpay Settlements', label: 'Bank credit UTR5521', nodeId: 'bank-utr-5521' },
-  { id: 'observed-bank-9924', amountPaise: 650_000, occurredAt: '2026-08-12T06:18:00.000Z', reference: 'UTR9924A', counterparty: 'Razorpay Settlements', label: 'Bank credit UTR9924A' },
-  { id: 'observed-refund-combined', amountPaise: 50_000, occurredAt: '2026-08-12T07:05:00.000Z', reference: 'RF-AB', counterparty: 'Customer Refunds', label: 'Combined bank refund' },
+  { id: 'observed-bank-5521', amountPaise: 1_218_000, currency: 'INR', occurredAt: '2026-08-12T06:15:00.000Z', reference: 'UTR5521', counterparty: 'Razorpay Settlements', label: 'Bank credit UTR5521', nodeId: 'bank-utr-5521' },
+  { id: 'observed-bank-9924', amountPaise: 650_000, currency: 'INR', occurredAt: '2026-08-12T06:18:00.000Z', reference: 'UTR9924A', counterparty: 'Razorpay Settlements', label: 'Bank credit UTR9924A' },
+  { id: 'observed-refund-combined', amountPaise: 50_000, currency: 'INR', occurredAt: '2026-08-12T07:05:00.000Z', reference: 'RF-AB', counterparty: 'Customer Refunds', label: 'Combined bank refund' },
 ]);
 
 export const seededExceptions: readonly ReconException[] = Object.freeze([
@@ -112,8 +112,8 @@ export function buildSeededProofRecon(): ProofReconSnapshot {
     exceptionIds: ['ex-duplicate-payout'],
     createdAt: '2026-08-12T08:22:00.000Z',
     entries: [
-      { account: 'Duplicate payout receivable', side: 'debit', amountPaise: 125_000, memo: 'Duplicate leg pending recovery' },
-      { account: 'Vendor payout clearing', side: 'credit', amountPaise: 125_000, memo: 'Reclassify second payout instruction' },
+      { account: 'Duplicate payout receivable', side: 'debit', amountPaise: 125_000, currency: 'INR', memo: 'Duplicate leg pending recovery' },
+      { account: 'Vendor payout clearing', side: 'credit', amountPaise: 125_000, currency: 'INR', memo: 'Reclassify second payout instruction' },
     ],
   });
   const metrics: ProofReconMetrics = Object.freeze({
@@ -138,4 +138,3 @@ export function buildSeededProofRecon(): ProofReconSnapshot {
     generatedAt: '2026-08-12T08:22:00.000Z',
   });
 }
-

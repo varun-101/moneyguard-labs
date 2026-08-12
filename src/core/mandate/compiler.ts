@@ -1,19 +1,41 @@
-import { digestObject, signObject } from './crypto.js';
+import { digestObject, secureEqual, signObject } from './crypto.js';
 import type {
   CompiledField,
   IntentConstraints,
   IntentDraft,
   MandatePayload,
   MandateScope,
+  SigningAuthority,
   SignedMandate,
 } from './types.js';
 
-export const DEMO_SIGNING_KEY = 'mandateguard-demo-hsm-key-v1';
+export function createHmacSigningAuthority(
+  secret: string,
+  options: Pick<SigningAuthority, 'keyId' | 'trustLevel'>,
+): SigningAuthority {
+  if (!secret) throw new Error('Signing authority secret must be non-empty');
+  if (!options.keyId) throw new Error('Signing authority keyId must be non-empty');
+  return Object.freeze({
+    keyId: options.keyId,
+    algorithm: 'HMAC-SHA256' as const,
+    trustLevel: options.trustLevel,
+    sign: (value: unknown) => signObject(secret, value),
+    verify: (value: unknown, signature: string) => secureEqual(signObject(secret, value), signature),
+  });
+}
+
+/** Explicitly insecure client-side authority for deterministic offline demonstrations only. */
+export const DEMO_SIGNING_AUTHORITY = createHmacSigningAuthority(
+  'mandateguard-offline-demo-key-not-for-production',
+  { keyId: 'demo-browser-key-v2', trustLevel: 'demo-local' },
+);
 
 const INR_AMOUNT = /(?:₹|inr\s*)([\d,]+(?:\.\d{1,2})?)/gi;
 
 function minorUnits(value: string): number {
-  return Math.round(Number(value.replace(/,/g, '')) * 100);
+  const amount = Math.round(Number(value.replace(/,/g, '')) * 100);
+  if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`Invalid INR amount: ${value}`);
+  return amount;
 }
 
 function findAmounts(text: string): number[] {
@@ -83,7 +105,39 @@ function addMinutes(iso: string, minutes: number): string {
   return new Date(new Date(iso).getTime() + minutes * 60_000).toISOString();
 }
 
-export function compileIntent(draft: IntentDraft, signingKey = DEMO_SIGNING_KEY): SignedMandate {
+function requireAuthority(authority: SigningAuthority | undefined): SigningAuthority {
+  if (!authority || typeof authority.sign !== 'function' || typeof authority.verify !== 'function') {
+    throw new Error('An explicit signing authority is required');
+  }
+  return authority;
+}
+
+function assertSafeNonNegative(value: number | undefined, field: string): void {
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+    throw new Error(`${field} must be a non-negative safe integer`);
+  }
+}
+
+function validateDraft(draft: IntentDraft): void {
+  if (!draft.naturalLanguage.trim()) throw new Error('Natural-language intent must be non-empty');
+  if (!draft.principal.id.trim() || !draft.agent.id.trim()) throw new Error('Principal and agent IDs must be non-empty');
+  if (!Number.isFinite(Date.parse(draft.issuedAt))) throw new Error('issuedAt must be a valid timestamp');
+  const constraints = draft.constraints ?? {};
+  (
+    ['maxTotalMinor', 'maxTransactionMinor', 'maxFeeMinor', 'maxTransactions', 'approvalAboveMinor', 'maxQuoteAgeSeconds'] as const
+  ).forEach((field) => assertSafeNonNegative(constraints[field], field));
+  if (constraints.validFrom && !Number.isFinite(Date.parse(constraints.validFrom))) throw new Error('validFrom must be a valid timestamp');
+  if (constraints.expiresAt && !Number.isFinite(Date.parse(constraints.expiresAt))) throw new Error('expiresAt must be a valid timestamp');
+}
+
+function signedMandateBody(mandate: SignedMandate | (MandatePayload & Pick<SignedMandate, 'compiledFields' | 'signer'>)) {
+  const { digest: _digest, signature: _signature, ...body } = mandate as SignedMandate;
+  return body;
+}
+
+export function compileIntent(draft: IntentDraft, signingAuthority: SigningAuthority): SignedMandate {
+  const authority = requireAuthority(signingAuthority);
+  validateDraft(draft);
   const fields: CompiledField[] = [];
   const constraints: IntentConstraints = draft.constraints ?? {};
   const extractedAmount = extractMaxAmount(draft.naturalLanguage);
@@ -109,6 +163,7 @@ export function compileIntent(draft: IntentDraft, signingKey = DEMO_SIGNING_KEY)
     allowedActions: constraints.allowedActions ?? ['create_order'],
     allowSubstitutions: pick(fields, 'allowSubstitutions', constraints.allowSubstitutions, forbidsSubstitution ? false : undefined, false),
     maxQuoteAgeSeconds: pick(fields, 'maxQuoteAgeSeconds', constraints.maxQuoteAgeSeconds, undefined, 300),
+    authorizedCartDigest: pick(fields, 'authorizedCartDigest', constraints.authorizedCartDigest, undefined, ''),
   };
   record(fields, 'allowedMerchantNames', scope.allowedMerchantNames, constraints.allowedMerchantNames ? 'explicit_constraint' : extractedMerchants.length ? 'natural_language' : 'safe_default', constraints.allowedMerchantNames || !extractedMerchants.length ? 1 : 0.9);
   record(fields, 'allowedItemTerms', scope.allowedItemTerms, constraints.allowedItemTerms ? 'explicit_constraint' : extractedItems.length ? 'natural_language' : 'safe_default', constraints.allowedItemTerms || !extractedItems.length ? 1 : 0.86);
@@ -133,27 +188,40 @@ export function compileIntent(draft: IntentDraft, signingKey = DEMO_SIGNING_KEY)
     revocationNonce: digestObject({ ...idSeed, purpose: 'revocation' }).slice(0, 24),
     status: 'active',
   };
-  const digest = digestObject(payload);
+  if (new Date(payload.validFrom).getTime() > new Date(payload.expiresAt).getTime()) {
+    throw new Error('validFrom must not be after expiresAt');
+  }
+  const signer = {
+    keyId: authority.keyId,
+    algorithm: authority.algorithm,
+    trustLevel: authority.trustLevel,
+  } as const;
+  const body = { ...payload, compiledFields: fields, signer };
+  const digest = digestObject(body);
   return {
-    ...payload,
+    ...body,
     digest,
-    signature: signObject(signingKey, payload),
-    compiledFields: fields,
+    signature: authority.sign({ ...body, digest }),
   };
 }
 
-export function verifyMandate(mandate: SignedMandate, signingKey = DEMO_SIGNING_KEY): boolean {
-  const { digest: _digest, signature: _signature, compiledFields: _fields, ...payload } = mandate;
-  return digestObject(payload) === mandate.digest && signObject(signingKey, payload) === mandate.signature;
+export function verifyMandate(mandate: SignedMandate, signingAuthority: SigningAuthority): boolean {
+  const authority = requireAuthority(signingAuthority);
+  if (mandate.signer.keyId !== authority.keyId || mandate.signer.algorithm !== authority.algorithm || mandate.signer.trustLevel !== authority.trustLevel) return false;
+  const body = signedMandateBody(mandate);
+  return secureEqual(digestObject(body), mandate.digest)
+    && authority.verify({ ...body, digest: mandate.digest }, mandate.signature);
 }
 
-export function revokeMandate(mandate: SignedMandate, revokedAt: string, signingKey = DEMO_SIGNING_KEY): SignedMandate {
-  const { digest: _digest, signature: _signature, compiledFields, ...oldPayload } = mandate;
-  const payload: MandatePayload = { ...oldPayload, status: 'revoked', revokedAt };
+export function revokeMandate(mandate: SignedMandate, revokedAt: string, signingAuthority: SigningAuthority): SignedMandate {
+  const authority = requireAuthority(signingAuthority);
+  if (!Number.isFinite(Date.parse(revokedAt))) throw new Error('revokedAt must be a valid timestamp');
+  const { digest: _digest, signature: _signature, ...oldBody } = mandate;
+  const body = { ...oldBody, status: 'revoked' as const, revokedAt };
+  const digest = digestObject(body);
   return {
-    ...payload,
-    compiledFields,
-    digest: digestObject(payload),
-    signature: signObject(signingKey, payload),
+    ...body,
+    digest,
+    signature: authority.sign({ ...body, digest }),
   };
 }

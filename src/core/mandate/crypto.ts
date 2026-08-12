@@ -121,6 +121,7 @@ export function hmacSha256(secret: string, value: string): string {
 }
 
 export function secureEqual(left: string, right: string): boolean {
+  if (!/^(?:[0-9a-f]{2})+$/i.test(left) || !/^(?:[0-9a-f]{2})+$/i.test(right)) return false;
   const a = hexToBytes(left);
   const b = hexToBytes(right);
   if (a.length !== b.length) return false;

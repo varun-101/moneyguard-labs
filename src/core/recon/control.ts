@@ -17,6 +17,30 @@ const SEVERITY_RANK: Record<ExceptionSeverity, number> = {
   critical: 3,
 };
 
+const STRICT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+
+function timestamp(value: string, label: string): number {
+  if (typeof value !== 'string') throw new Error(`${label} must be a valid UTC ISO timestamp`);
+  const parsed = Date.parse(value);
+  const canonical = value.includes('.') ? value : value.replace('Z', '.000Z');
+  if (!ISO_TIMESTAMP.test(value) || !Number.isFinite(parsed) || new Date(parsed).toISOString() !== canonical) {
+    throw new Error(`${label} must be a valid UTC ISO timestamp`);
+  }
+  return parsed;
+}
+
+function lastAuditTimestamp(journal: ProposedJournal): number {
+  if (journal.audit.length === 0) throw new Error(`Journal ${journal.id} has no audit history`);
+  let previous = -Infinity;
+  for (const event of journal.audit) {
+    const current = timestamp(event.at, `Journal ${journal.id} audit timestamp`);
+    if (current < previous) throw new Error(`Journal ${journal.id} audit history is not chronological`);
+    previous = current;
+  }
+  return previous;
+}
+
 const ROOT_CAUSE_META: Record<RootCause, Pick<RootCauseCluster, 'label' | 'explanation' | 'recommendedAction' | 'confidenceBps'>> = {
   net_settlement_variance: {
     label: 'Net settlement variance',
@@ -103,9 +127,13 @@ function assertBalanced(entries: readonly JournalEntry[]): void {
     if (!Number.isSafeInteger(entry.amountPaise) || entry.amountPaise <= 0) {
       throw new Error('Journal entry amounts must be positive integer paise');
     }
+    if (entry.currency !== 'INR') throw new Error('Journal entry has unsupported currency');
+    if (typeof entry.account !== 'string' || typeof entry.memo !== 'string' ||
+        !entry.account.trim() || !entry.memo.trim()) throw new Error('Journal entries require account and memo');
   });
   const debit = entries.filter((entry) => entry.side === 'debit').reduce((sum, entry) => sum + entry.amountPaise, 0);
   const credit = entries.filter((entry) => entry.side === 'credit').reduce((sum, entry) => sum + entry.amountPaise, 0);
+  if (!Number.isSafeInteger(debit) || !Number.isSafeInteger(credit)) throw new Error('Journal totals exceed safe integer range');
   if (debit !== credit) throw new Error(`Journal is not balanced: debit ${debit}p, credit ${credit}p`);
 }
 
@@ -121,6 +149,11 @@ export function createProposedJournal(input: {
   entries: readonly JournalEntry[];
   createdAt: string;
 }): ProposedJournal {
+  if (typeof input.id !== 'string' || !STRICT_ID.test(input.id)) throw new Error('Journal has an invalid id');
+  timestamp(input.createdAt, `Journal ${input.id} createdAt`);
+  if (typeof input.title !== 'string' || typeof input.rationale !== 'string' ||
+      !input.title.trim() || !input.rationale.trim()) throw new Error('Journal requires title and rationale');
+  if (new Set(input.exceptionIds).size !== input.exceptionIds.length) throw new Error('Journal has duplicate exception ids');
   assertBalanced(input.entries);
   return Object.freeze({
     id: input.id,
@@ -148,6 +181,9 @@ export function transitionJournal(
   note?: string,
 ): ProposedJournal {
   assertBalanced(journal.entries);
+  if (typeof actor.id !== 'string' || !actor.id.trim()) throw new Error('Journal actor id is required');
+  const eventAt = timestamp(at, `Journal ${journal.id} transition timestamp`);
+  if (eventAt <= lastAuditTimestamp(journal)) throw new Error('Journal transition timestamp must be later than prior audit history');
   let nextState: ProposedJournal['state'];
   let auditAction: JournalAuditEvent['action'];
   let maker = journal.maker;
@@ -200,6 +236,9 @@ export function createReversalJournal(
 ): ProposedJournal {
   if (posted.state !== 'posted') throw new Error('Only a posted journal can be reversed');
   if (maker.role !== 'maker') throw new Error('A maker must initiate a reversal');
+  if (timestamp(at, `Journal ${posted.id} reversal timestamp`) <= lastAuditTimestamp(posted)) {
+    throw new Error('Reversal cannot predate the original journal posting');
+  }
   const id = `${posted.id}:reversal`;
   const entries = posted.entries.map((entry) => Object.freeze({
     ...entry,
@@ -231,6 +270,26 @@ export function linkPostedReversal(original: ProposedJournal, reversal: Proposed
   if (original.state !== 'posted' || reversal.state !== 'posted' || reversal.reversesJournalId !== original.id) {
     throw new Error('A posted, linked reversal is required');
   }
+  assertBalanced(original.entries);
+  assertBalanced(reversal.entries);
+  const expected = original.entries.map((entry) =>
+    `${entry.account}\u0000${entry.currency}\u0000${entry.amountPaise}\u0000${entry.side === 'debit' ? 'credit' : 'debit'}`,
+  ).sort();
+  const actual = reversal.entries.map((entry) =>
+    `${entry.account}\u0000${entry.currency}\u0000${entry.amountPaise}\u0000${entry.side}`,
+  ).sort();
+  if (expected.length !== actual.length || expected.some((entry, index) => entry !== actual[index])) {
+    throw new Error('Reversal entries are not the exact currency-preserving inverse');
+  }
+  const linkedAt = timestamp(at, `Journal ${original.id} reversal link timestamp`);
+  const originalPostedAt = lastAuditTimestamp(original);
+  const reversalPostedAt = lastAuditTimestamp(reversal);
+  if (timestamp(reversal.audit[0].at, `Journal ${reversal.id} creation timestamp`) <= originalPostedAt) {
+    throw new Error('Reversal audit history must begin after the original journal was posted');
+  }
+  if (linkedAt <= originalPostedAt || linkedAt <= reversalPostedAt) {
+    throw new Error('Reversal link cannot predate either posted journal');
+  }
   return Object.freeze({
     ...original,
     state: 'reversed',
@@ -245,4 +304,3 @@ export function linkPostedReversal(original: ProposedJournal, reversal: Proposed
     } satisfies JournalAuditEvent)]),
   });
 }
-

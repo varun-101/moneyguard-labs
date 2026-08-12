@@ -29,7 +29,7 @@ import {
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
 const number = new Intl.NumberFormat('en-IN');
 
-function Sparkline({ values, tone = 'blue' }: { values: number[]; tone?: 'blue' | 'green' | 'amber' | 'red' }) {
+function Sparkline({ values, label, tone = 'blue' }: { values: number[]; label: string; tone?: 'blue' | 'green' | 'amber' | 'red' }) {
   const width = 160;
   const height = 42;
   const min = Math.min(...values);
@@ -39,7 +39,7 @@ function Sparkline({ values, tone = 'blue' }: { values: number[]; tone?: 'blue' 
     .map((value, index) => `${(index / Math.max(1, values.length - 1)) * width},${height - ((value - min) / range) * (height - 8) - 4}`)
     .join(' ');
   return (
-    <svg className={`rt-spark rt-spark-${tone}`} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Recent metric trend">
+    <svg className={`rt-spark rt-spark-${tone}`} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
       <polyline points={points} fill="none" vectorEffect="non-scaling-stroke" />
     </svg>
   );
@@ -59,6 +59,7 @@ function StatusPill({ snapshot }: { snapshot: RailTwinSnapshot }) {
 }
 
 function RailTopology({ snapshot }: { snapshot: RailTwinSnapshot }) {
+  const totalVolume = snapshot.latest.reduce((sum, sample) => sum + sample.volume, 0);
   return (
     <section className="rt-panel rt-topology">
       <header className="rt-panel-head">
@@ -71,7 +72,7 @@ function RailTopology({ snapshot }: { snapshot: RailTwinSnapshot }) {
       <div className="rt-topology-body">
         <div className="rt-source-node">
           <span className="rt-node-icon"><Zap size={16} /></span>
-          <div><strong>Razorpay Edge</strong><small>4,000 tx/min</small></div>
+          <div><strong>Razorpay Edge</strong><small>{number.format(totalVolume)} tx/min</small></div>
         </div>
         <div className="rt-trunk"><i /><span>smart router</span></div>
         <div className="rt-routes">
@@ -93,6 +94,7 @@ function RailTopology({ snapshot }: { snapshot: RailTwinSnapshot }) {
                     <span><b>{percent(sample.timeoutRate)}</b> unknown</span>
                   </div>
                   <Sparkline
+                    label={`${route.label} recent success-rate trend`}
                     tone={tone === 'bad' ? 'red' : tone === 'warn' ? 'amber' : 'green'}
                     values={snapshot.frames.map((frame) => frame.accepted.find((item) => item.routeId === route.id)?.successRate ?? route.baseline.successRate)}
                   />
@@ -183,6 +185,7 @@ function OutcomeSafety({ snapshot }: { snapshot: RailTwinSnapshot }) {
 
 function Counterfactual({ snapshot, onSimulate, onCanary }: { snapshot: RailTwinSnapshot; onSimulate: () => void; onCanary: () => void }) {
   const simulation = snapshot.simulation;
+  const canaryAction = snapshot.canary.status === 'running' ? 'Replay seeded cohort' : 'Seeded canary at 10%';
   return (
     <section className="rt-panel rt-counterfactual">
       <header className="rt-panel-head">
@@ -196,7 +199,7 @@ function Counterfactual({ snapshot, onSimulate, onCanary }: { snapshot: RailTwin
           <div><small>TO</small><strong>UPI · ICICI</strong><span>independent issuer</span></div>
         </div>
         {!simulation ? (
-          <div className="rt-empty-sim"><GitBranch size={23} /><p>Run a shadow cohort. No live traffic moves during simulation.</p></div>
+          <div className="rt-empty-sim"><GitBranch size={23} /><p>Run a shadow cohort. This prototype never moves live traffic.</p></div>
         ) : (
           <>
             <div className="rt-projections">
@@ -215,7 +218,7 @@ function Counterfactual({ snapshot, onSimulate, onCanary }: { snapshot: RailTwin
             <span className={`rt-canary-state rt-canary-${snapshot.canary.status}`}>{snapshot.canary.status}</span>
             <p>{snapshot.canary.reason}</p>
           </div>
-          <button className="rt-primary" disabled={!simulation} onClick={onCanary}><Route size={14} /> Canary at 10%</button>
+          <button className="rt-primary" disabled={!simulation || ['expanded', 'rolled-back', 'held'].includes(snapshot.canary.status)} onClick={onCanary}><Route size={14} /> {canaryAction}</button>
         </div>
         <div className="rt-guardrails">
           <span>MAX TRAFFIC <b>{snapshot.canary.guardrails.maxTrafficPercent}%</b></span>
@@ -229,15 +232,16 @@ function Counterfactual({ snapshot, onSimulate, onCanary }: { snapshot: RailTwin
 }
 
 function Evaluation({ snapshot }: { snapshot: RailTwinSnapshot }) {
+  const passing = snapshot.evalMetrics.filter((metric) => metric.passed).length;
   return (
     <section className="rt-panel rt-eval">
-      <header className="rt-panel-head"><div><span>ADVERSARIAL EVAL</span><h2>Safety scorecard</h2></div><span className="rt-eval-pass">4 / 4 passing</span></header>
+      <header className="rt-panel-head"><div><span>ADVERSARIAL EVAL</span><h2>Safety scorecard</h2></div><span className="rt-eval-pass">{passing} / {snapshot.evalMetrics.length} passing</span></header>
       <div className="rt-eval-grid">
         {snapshot.evalMetrics.map((metric) => (
           <div key={metric.id}>
-            <span className="rt-eval-check"><BadgeCheck size={14} /></span>
+            <span className={`rt-eval-check ${metric.passed ? '' : 'rt-eval-fail'}`}>{metric.passed ? <BadgeCheck size={14} /> : <AlertTriangle size={14} />}</span>
             <p>{metric.label}</p>
-            <strong>{metric.value}{metric.unit === '%' ? '%' : ` ${metric.unit}`}</strong>
+            <strong>{metric.value}{metric.unit === '%' ? '%' : ` ${metric.unit}${metric.value === 1 ? '' : 's'}`}</strong>
             <small>{metric.detail}</small>
           </div>
         ))}
@@ -249,10 +253,10 @@ function Evaluation({ snapshot }: { snapshot: RailTwinSnapshot }) {
 function AuditTrail({ snapshot }: { snapshot: RailTwinSnapshot }) {
   return (
     <section className="rt-panel rt-audit">
-      <header className="rt-panel-head"><div><span>IMMUTABLE TRACE</span><h2>Decision audit</h2></div><code>sha256:8f3…c12</code></header>
+      <header className="rt-panel-head"><div><span>SHA-256 TRACE</span><h2>Decision audit</h2></div><code title="Computed SHA-256 digest of ordered audit events">{snapshot.auditFingerprint.replace('sha256-', 'sha256:').slice(0, 18)}…</code></header>
       <div className="rt-audit-list">
-        {[...snapshot.audit].reverse().slice(0, 7).map((item, index) => (
-          <div key={`${item}-${index}`}><span>{String(snapshot.tick - Math.min(index, snapshot.tick)).padStart(2, '0')}:0{index}</span><i /><p>{item}</p></div>
+        {[...snapshot.auditEvents].reverse().slice(0, 7).map((event) => (
+          <div key={event.sequence}><span>T+{event.tick}.{event.sequence}</span><i /><p>{event.message}</p></div>
         ))}
       </div>
     </section>
@@ -283,7 +287,8 @@ export function RailTwinPage() {
     setSnapshot(engine.current.getSnapshot());
   };
   const canary = () => {
-    engine.current.canaryRoute();
+    if (snapshot.canary.status === 'running') engine.current.ingestCanaryObservation();
+    else engine.current.canaryRoute();
     setSnapshot(engine.current.getSnapshot());
   };
 
@@ -305,13 +310,15 @@ export function RailTwinPage() {
 
       <section className="rt-scenario-strip" aria-label="Incident scenarios">
         <div className="rt-scenario-label"><span>SEEDED INCIDENTS</span><small>deterministic · replayable</small></div>
-        <div className="rt-scenario-tabs">
+        <div className="rt-scenario-tabs" role="tablist" aria-label="Seeded incident scenarios">
           {INCIDENTS.filter((item) => item.id !== 'healthy').map((incident) => (
             <button
               key={incident.id}
               className={selected === incident.id ? 'rt-scenario-active' : ''}
               onClick={() => loadScenario(incident.id)}
               title={incident.summary}
+              role="tab"
+              aria-selected={selected === incident.id}
             >
               <i style={{ background: incident.accent }} />{incident.name}
             </button>
@@ -341,8 +348,8 @@ const RAIL_TWIN_CSS = `
 .rt-topology-body{display:grid;grid-template-columns:150px 84px 1fr;align-items:center;min-height:404px;padding:20px}.rt-source-node{display:flex;align-items:center;gap:10px;padding:14px;border:1px solid rgba(71,116,255,.35);border-radius:11px;background:rgba(71,116,255,.09);box-shadow:0 0 40px rgba(71,116,255,.09)}.rt-source-node .rt-node-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:8px;background:#4774ff}.rt-source-node strong,.rt-source-node small{display:block}.rt-source-node strong{font-size:11px}.rt-source-node small{margin-top:3px;color:#747b8b;font:8px var(--mono,monospace)}.rt-trunk{height:100%;position:relative;display:flex;align-items:center}.rt-trunk:before{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:linear-gradient(90deg,#4774ff,rgba(71,116,255,.28))}.rt-trunk i{position:absolute;right:0;top:12%;bottom:12%;width:1px;background:rgba(71,116,255,.28)}.rt-trunk span{position:relative;margin:auto;padding:4px;background:#11131a;color:#687086;font:7px var(--mono,monospace);transform:rotate(-90deg);white-space:nowrap}.rt-routes{display:grid;gap:8px}.rt-route{display:grid;grid-template-columns:32px 1fr;align-items:center}.rt-route-line{height:100%;position:relative}.rt-route-line:before{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(71,116,255,.28)}.rt-route-line i{position:absolute;right:-2px;top:calc(50% - 3px);width:6px;height:6px;border-radius:50%;background:#65e6a7;box-shadow:0 0 10px currentColor}.rt-route-bad .rt-route-line i{background:#ff6b71}.rt-route-warn .rt-route-line i{background:#ffbe62}.rt-route-card{display:grid;grid-template-columns:1fr auto;grid-template-areas:'title spark' 'stats spark' 'deps deps';gap:8px 16px;padding:11px 13px;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.018)}.rt-route-bad .rt-route-card{border-color:rgba(255,107,113,.32);background:rgba(255,107,113,.045)}.rt-route-warn .rt-route-card{border-color:rgba(255,190,98,.25)}.rt-route-title{grid-area:title;display:flex;align-items:center;gap:7px}.rt-route-title .rt-health-dot{width:6px;height:6px;border-radius:50%;background:#65e6a7}.rt-route-bad .rt-health-dot{background:#ff6b71}.rt-route-warn .rt-health-dot{background:#ffbe62}.rt-route-title strong{font-size:11px}.rt-route-title small{padding:2px 5px;border:1px solid rgba(255,255,255,.08);border-radius:4px;color:#72798a;font:7px var(--mono,monospace)}.rt-route-stats{grid-area:stats;display:flex;gap:15px;color:#6e7585;font-size:8px}.rt-route-stats b{color:#cfd3dc;font-weight:600}.rt-spark{grid-area:spark;width:110px;height:38px;align-self:center;overflow:visible}.rt-spark polyline{stroke-width:1.5}.rt-spark-green polyline{stroke:#65e6a7}.rt-spark-red polyline{stroke:#ff6b71}.rt-spark-amber polyline{stroke:#ffbe62}.rt-spark-blue polyline{stroke:#4774ff}.rt-deps{grid-area:deps;display:flex;gap:5px;flex-wrap:wrap}.rt-deps span{color:#626a7a;font:7px var(--mono,monospace);padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.025)}
 .rt-confidence,.rt-rule,.rt-eval-pass{color:#57d9e8;font:8px var(--mono,monospace);letter-spacing:.06em}.rt-diagnosis-body{padding:21px}.rt-cause-icon{width:43px;height:43px;display:grid;place-items:center;border:1px solid rgba(255,107,113,.3);border-radius:11px;color:#ff6b71;background:rgba(255,107,113,.08)}.rt-cause-ok{color:#65e6a7;border-color:rgba(101,230,167,.3);background:rgba(101,230,167,.08)}.rt-micro{margin:17px 0 6px;color:#747b8b;font:8px var(--mono,monospace);letter-spacing:.11em}.rt-diagnosis h3{margin:0 0 7px;font-size:19px;line-height:1.25;letter-spacing:-.03em}.rt-diagnosis code{color:#ffbe62;font:9px var(--mono,monospace)}.rt-chain{margin:20px 0;display:grid;gap:0}.rt-chain>div{min-height:35px;display:grid;grid-template-columns:23px 1fr 13px;align-items:center;gap:8px}.rt-chain>div>span{width:20px;height:20px;display:grid;place-items:center;border:1px solid rgba(255,255,255,.1);border-radius:50%;color:#8a91a1;font:8px var(--mono,monospace)}.rt-chain p{margin:0;color:#aeb3bf;font-size:9px}.rt-chain svg{color:#525968}.rt-evidence-list{border-top:1px solid rgba(255,255,255,.07)}.rt-evidence-list>div{display:grid;grid-template-columns:1fr auto;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.06)}.rt-evidence-list span{color:#797f8e;font-size:8px}.rt-evidence-list strong{font-size:9px}.rt-evidence-list small{grid-column:1/-1;margin-top:3px;color:#555c6c;font:7px var(--mono,monospace)}.rt-recommendation{margin-top:15px;display:flex;align-items:flex-start;gap:9px;padding:11px;border:1px solid rgba(87,217,232,.16);border-radius:9px;background:rgba(87,217,232,.045);color:#57d9e8}.rt-recommendation p{margin:0;color:#b6bbc6;font-size:9px;line-height:1.5}.rt-recommendation p span{display:block;margin-bottom:3px;color:#57d9e8;font:7px var(--mono,monospace);letter-spacing:.08em}
 .rt-outcome-body,.rt-counter-body{padding:18px}.rt-state-flow{position:relative;display:flex;align-items:center;justify-content:center;gap:7px;padding:10px 0 42px}.rt-state-flow>span{padding:5px 8px;border:1px solid rgba(255,255,255,.09);border-radius:6px;color:#8d94a4;font:8px var(--mono,monospace)}.rt-state-flow>i{width:23px;border-top:1px solid #4d5565}.rt-state-flow>i.rt-dash{border-top-style:dashed}.rt-state-flow .rt-unknown{color:#ffbe62;border-color:rgba(255,190,98,.3);background:rgba(255,190,98,.06)}.rt-fork{position:absolute;left:calc(50% + 58px);top:49px;display:flex;gap:7px}.rt-fork:before{content:'';position:absolute;left:50%;bottom:100%;height:9px;border-left:1px dashed #4d5565}.rt-fork b{padding:4px 6px;border-radius:5px;background:rgba(101,230,167,.06);color:#65e6a7;font:7px var(--mono,monospace)}.rt-fork b:last-child{background:rgba(255,107,113,.06);color:#ff6b71}.rt-trace-list{display:grid;gap:7px}.rt-trace{display:grid;grid-template-columns:1fr auto 115px;align-items:center;gap:10px;padding:10px;border:1px solid rgba(255,255,255,.07);border-radius:8px;background:rgba(255,255,255,.015)}.rt-trace code,.rt-trace small{display:block}.rt-trace code{font:8px var(--mono,monospace);color:#d2d5dd}.rt-trace small{margin-top:3px;color:#666d7d;font-size:7px}.rt-outcome,.rt-retry-safe,.rt-retry-block{font:7px var(--mono,monospace);text-transform:uppercase;letter-spacing:.04em}.rt-outcome{padding:4px 6px;border-radius:4px;background:rgba(101,230,167,.07);color:#65e6a7}.rt-outcome-unknown{background:rgba(255,190,98,.08);color:#ffbe62}.rt-retry-safe,.rt-retry-block{display:flex;align-items:center;gap:5px;color:#65e6a7}.rt-retry-block{color:#ff6b71}.rt-safety-note{display:flex;align-items:flex-start;gap:8px;margin:14px 0 0;padding:11px;border-radius:8px;background:rgba(71,116,255,.065);color:#8e95a5;font-size:8px;line-height:1.55}.rt-safety-note svg{flex:none;color:#7695ff}.rt-safety-note b{color:#c5cad4}
-.rt-route-choice{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px}.rt-route-choice>div{padding:11px;border:1px solid rgba(255,255,255,.075);border-radius:9px}.rt-route-choice small,.rt-route-choice strong,.rt-route-choice span{display:block}.rt-route-choice small{color:#686f7f;font:7px var(--mono,monospace)}.rt-route-choice strong{margin-top:4px;font-size:11px}.rt-route-choice span{margin-top:3px;color:#777e8d;font-size:7px}.rt-route-choice>svg{color:#4774ff}.rt-empty-sim{height:104px;display:flex;align-items:center;justify-content:center;gap:10px;color:#596171}.rt-empty-sim p{max-width:210px;font-size:9px;line-height:1.5}.rt-projections{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:10px}.rt-projections>div{padding:10px;border:1px solid rgba(255,255,255,.065);border-radius:8px;background:rgba(255,255,255,.015)}.rt-projections small,.rt-projections strong,.rt-projections span{display:block}.rt-projections small{color:#676e7d;font:7px var(--mono,monospace)}.rt-projections strong{margin:6px 0 2px;font-size:18px}.rt-projections span{color:#687080;font-size:7px}.rt-blockers{margin-top:9px;padding:6px 9px;border:1px solid rgba(255,107,113,.2);border-radius:7px;background:rgba(255,107,113,.05)}.rt-blockers p{display:flex;gap:6px;align-items:center;margin:3px 0;color:#ff8b90;font-size:8px}.rt-assumptions{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}.rt-assumptions span{display:flex;gap:4px;align-items:center;color:#697182;font:7px var(--mono,monospace)}.rt-assumptions svg{color:#65e6a7}.rt-canary-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:13px;padding-top:12px;border-top:1px solid rgba(255,255,255,.07)}.rt-canary-bar>div{display:flex;align-items:center;gap:8px}.rt-canary-bar p{margin:0;color:#747b8b;font-size:8px}.rt-canary-state{padding:4px 6px;border-radius:5px;background:rgba(255,255,255,.05);color:#858c9b;font:7px var(--mono,monospace);text-transform:uppercase}.rt-canary-expanded{color:#65e6a7;background:rgba(101,230,167,.08)}.rt-canary-held,.rt-canary-rolled-back{color:#ff6b71;background:rgba(255,107,113,.08)}.rt-guardrails{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:11px}.rt-guardrails span{padding:7px;background:rgba(255,255,255,.018);color:#656c7c;font:6px var(--mono,monospace)}.rt-guardrails b{display:block;margin-top:3px;color:#aeb4c0;font-size:7px}
-.rt-eval-grid{display:grid;grid-template-columns:repeat(4,1fr);padding:15px;gap:8px}.rt-eval-grid>div{padding:12px;border:1px solid rgba(255,255,255,.07);border-radius:9px;background:rgba(255,255,255,.014)}.rt-eval-check{width:23px;height:23px;display:grid;place-items:center;border-radius:7px;background:rgba(101,230,167,.08);color:#65e6a7}.rt-eval-grid p{margin:10px 0 5px;color:#9299a8;font-size:8px}.rt-eval-grid strong{font-size:18px}.rt-eval-grid small{display:block;margin-top:5px;color:#606777;font-size:7px;line-height:1.4}.rt-eval-pass{color:#65e6a7}.rt-audit .rt-panel-head code{color:#626a7a;font:7px var(--mono,monospace)}.rt-audit-list{padding:13px 17px}.rt-audit-list>div{display:grid;grid-template-columns:30px 12px 1fr;gap:5px;min-height:27px;align-items:center}.rt-audit-list span{color:#5e6676;font:7px var(--mono,monospace)}.rt-audit-list i{width:5px;height:5px;border-radius:50%;background:#4774ff;box-shadow:0 0 8px #4774ff}.rt-audit-list p{margin:0;color:#8b92a2;font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-route-choice{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px}.rt-route-choice>div{padding:11px;border:1px solid rgba(255,255,255,.075);border-radius:9px}.rt-route-choice small,.rt-route-choice strong,.rt-route-choice span{display:block}.rt-route-choice small{color:#686f7f;font:7px var(--mono,monospace)}.rt-route-choice strong{margin-top:4px;font-size:11px}.rt-route-choice span{margin-top:3px;color:#777e8d;font-size:7px}.rt-route-choice>svg{color:#4774ff}.rt-empty-sim{height:104px;display:flex;align-items:center;justify-content:center;gap:10px;color:#596171}.rt-empty-sim p{max-width:210px;font-size:9px;line-height:1.5}.rt-projections{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:10px}.rt-projections>div{padding:10px;border:1px solid rgba(255,255,255,.065);border-radius:8px;background:rgba(255,255,255,.015)}.rt-projections small,.rt-projections strong,.rt-projections span{display:block}.rt-projections small{color:#676e7d;font:7px var(--mono,monospace)}.rt-projections strong{margin:6px 0 2px;font-size:18px}.rt-projections span{color:#687080;font-size:7px}.rt-blockers{margin-top:9px;padding:6px 9px;border:1px solid rgba(255,107,113,.2);border-radius:7px;background:rgba(255,107,113,.05)}.rt-blockers p{display:flex;gap:6px;align-items:center;margin:3px 0;color:#ff8b90;font-size:8px}.rt-assumptions{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}.rt-assumptions span{display:flex;gap:4px;align-items:center;color:#697182;font:7px var(--mono,monospace)}.rt-assumptions svg{color:#65e6a7}.rt-canary-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:13px;padding-top:12px;border-top:1px solid rgba(255,255,255,.07)}.rt-canary-bar>div{display:flex;align-items:center;gap:8px}.rt-canary-bar p{margin:0;color:#747b8b;font-size:8px}.rt-canary-state{padding:4px 6px;border-radius:5px;background:rgba(255,255,255,.05);color:#858c9b;font:7px var(--mono,monospace);text-transform:uppercase}.rt-canary-running{color:#ffbe62;background:rgba(255,190,98,.08)}.rt-canary-expanded{color:#65e6a7;background:rgba(101,230,167,.08)}.rt-canary-held,.rt-canary-rolled-back{color:#ff6b71;background:rgba(255,107,113,.08)}.rt-guardrails{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:11px}.rt-guardrails span{padding:7px;background:rgba(255,255,255,.018);color:#656c7c;font:6px var(--mono,monospace)}.rt-guardrails b{display:block;margin-top:3px;color:#aeb4c0;font-size:7px}
+.rt-eval-grid{display:grid;grid-template-columns:repeat(4,1fr);padding:15px;gap:8px}.rt-eval-grid>div{padding:12px;border:1px solid rgba(255,255,255,.07);border-radius:9px;background:rgba(255,255,255,.014)}.rt-eval-check{width:23px;height:23px;display:grid;place-items:center;border-radius:7px;background:rgba(101,230,167,.08);color:#65e6a7}.rt-eval-check.rt-eval-fail{color:#ff6b71;background:rgba(255,107,113,.08)}.rt-eval-grid p{margin:10px 0 5px;color:#9299a8;font-size:8px}.rt-eval-grid strong{font-size:18px}.rt-eval-grid small{display:block;margin-top:5px;color:#606777;font-size:7px;line-height:1.4}.rt-eval-pass{color:#65e6a7}.rt-audit .rt-panel-head code{color:#626a7a;font:7px var(--mono,monospace)}.rt-audit-list{padding:13px 17px}.rt-audit-list>div{display:grid;grid-template-columns:46px 12px 1fr;gap:5px;min-height:27px;align-items:center}.rt-audit-list span{color:#5e6676;font:7px var(--mono,monospace)}.rt-audit-list i{width:5px;height:5px;border-radius:50%;background:#4774ff;box-shadow:0 0 8px #4774ff}.rt-audit-list p{margin:0;color:#8b92a2;font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:1050px){.rt-main-grid,.rt-two-grid,.rt-bottom-grid{grid-template-columns:1fr}.rt-topology-body{min-height:360px}.rt-hero{align-items:flex-start;flex-direction:column}.rt-hero-actions{justify-content:flex-start}.rt-scenario-strip{align-items:flex-start;flex-direction:column}.rt-scenario-label{min-width:0}.rt-metrics{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:650px){.rt-page{width:calc(100% - 28px);padding-top:28px}.rt-hero h1{font-size:44px}.rt-topology-body{grid-template-columns:1fr;padding:14px}.rt-source-node{width:170px;margin:auto}.rt-trunk{height:38px;width:50%;margin:auto}.rt-trunk:before{left:50%;right:auto;top:0;bottom:0;width:1px;height:auto}.rt-trunk i,.rt-trunk span{display:none}.rt-route{grid-template-columns:1fr}.rt-route-line{display:none}.rt-route-card{grid-template-columns:1fr;grid-template-areas:'title' 'stats' 'spark' 'deps'}.rt-spark{width:100%}.rt-panel-foot{align-items:flex-start;flex-direction:column}.rt-metrics{grid-template-columns:1fr 1fr}.rt-trace{grid-template-columns:1fr auto}.rt-trace>div:last-child{grid-column:1/-1}.rt-projections,.rt-eval-grid{grid-template-columns:1fr 1fr}.rt-guardrails{grid-template-columns:1fr 1fr}.rt-canary-bar{align-items:flex-start;flex-direction:column}.rt-state-flow{transform:scale(.88)} }
 @media(prefers-reduced-motion:reduce){.rt-primary,.rt-secondary,.rt-ghost{transition:none}}
